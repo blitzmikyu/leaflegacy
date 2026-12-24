@@ -46,6 +46,8 @@ pub enum ScriptKey {
     Escape,
     Up,
     Down,
+    /// The system-menu open edge (retail right-click).
+    Menu,
 }
 
 /// Parse a script file. `#` lines are comments; blank lines skipped.
@@ -83,6 +85,7 @@ pub fn parse_script(text: &str) -> Result<Vec<ScriptAction>, String> {
                     "ESC" | "ESCAPE" => ScriptKey::Escape,
                     "UP" => ScriptKey::Up,
                     "DOWN" => ScriptKey::Down,
+                    "MENU" => ScriptKey::Menu,
                     other => return Err(format!("line {}: unknown key {other}", lineno + 1)),
                 };
                 ScriptAction::Key(key)
@@ -209,6 +212,7 @@ impl ScriptedInput {
                         ScriptKey::Escape => frame.cancel_edge = true,
                         ScriptKey::Up => frame.up_edge = true,
                         ScriptKey::Down => frame.down_edge = true,
+                        ScriptKey::Menu => frame.menu_edge = true,
                     }
                     self.index += 1;
                     break;

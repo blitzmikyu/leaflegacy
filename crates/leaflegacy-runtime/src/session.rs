@@ -1166,6 +1166,19 @@ pub struct LeafSession {
     /// GPARTS.PAK). Loaded lazily at open for Kusari sessions; empty in
     /// Routes sessions where the sys-family chrome is authoritative.
     kusari_chrome: Option<crate::system_ui::KusariWindowChrome>,
+    /// Retail system-menu modal state (saveWnd/systemWnd family): closed
+    /// unless the host opens it; while open the same modal suspension the
+    /// backlog applies holds — the host swallows advance input and routes
+    /// pointer/cancel into the menu instead.
+    system_menu: crate::system_menu::SystemMenuState,
+    /// Decoded sys010x/sys013x screen art (Routes generation); the
+    /// chromeless fallback degrades like SystemImages on generations
+    /// without this art family.
+    system_menu_images: crate::system_menu::SystemMenuImages,
+    /// TEXT OFF state: the retail root menu's third button hides the
+    /// message window until the next click. Modeled as a visibility
+    /// latch the composite honors.
+    text_hidden: bool,
 }
 
 /// GPL saveMessage: the slot preview is the current message's first text,
@@ -1192,6 +1205,33 @@ fn save_message_preview(text: &str, overlay: bool) -> String {
     // Overlay text has no retail analogue; the same cap applies.
     let _ = overlay;
     body.chars().take(30).collect()
+}
+
+/// Format a unix timestamp for the save grid's DATE cell. Retail renders
+/// file mtimes through its own local-time formatting; this implementation
+/// renders UTC yyyy/mm/dd hh:mm — documented divergence: the engine has
+/// no timezone database and hosts present their own locale rendering if
+/// they care (the slot metadata surface carries the raw unix time).
+fn format_save_date(unix: u64) -> String {
+    // Civil-from-days conversion (Howard Hinnant's algorithm, public
+    // domain) — no external time crate in the dependency tree.
+    let days = (unix / 86_400) as i64;
+    let secs = unix % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}/{m:02}/{d:02} {:02}:{:02}",
+        secs / 3600,
+        (secs / 60) % 60
+    )
 }
 
 impl LeafSession {
@@ -1349,6 +1389,16 @@ impl LeafSession {
             chapter_title: String::new(),
             room: (0, 0),
             kusari_chrome,
+            system_menu: crate::system_menu::SystemMenuState::default(),
+            system_menu_images: {
+                // Routes-generation screens load from GRP.PAK; the LAC
+                // generation (Kusari) has no sys010x family — the loader
+                // degrades to the chromeless blank set and the modal still
+                // operates logically, honestly reported through chromeless.
+                let mut probe = LeafResources::open_selected_optional(game_directory, &["GRP.PAK"], &[])?;
+                crate::system_menu::SystemMenuImages::load(&mut probe)
+            },
+            text_hidden: false,
         })
     }
 
@@ -1867,6 +1917,199 @@ impl LeafSession {
         &self.backlog_viewer
     }
 
+    // ---------------------------------------------------------------
+    // System-menu modal surface (GPL saveWnd/systemWnd exec modes).
+    // ---------------------------------------------------------------
+
+    /// Whether the system-menu modal is open (any screen).
+    pub fn system_menu_open(&self) -> bool {
+        self.system_menu.is_open()
+    }
+
+    pub fn system_menu_state(&self) -> &crate::system_menu::SystemMenuState {
+        &self.system_menu
+    }
+
+    /// Open the system menu at the root screen — retail's right-click /
+    /// system-menu exec-mode entry. Blocked at terminal states exactly
+    /// like the backlog open gate; the menu also refuses to open while
+    /// the backlog is open (retail's exec modes are exclusive).
+    pub fn open_system_menu(&mut self) {
+        if self.outcome.is_some() || self.system_menu.is_open() || self.backlog_viewer.open {
+            return;
+        }
+        self.system_menu.open();
+        self.ui_revision += 1;
+    }
+
+    /// Feed one frame of input into the system-menu modal. Mirrors the
+    /// backlog_input contract: the host routes pointer/cancel here while
+    /// the modal is open and swallows advance clicks. Executes confirmed
+    /// save/load actions against the savestate surface.
+    pub fn system_menu_input(&mut self, input: crate::system_menu::SystemMenuInput) -> bool {
+        if !self.system_menu.is_open() {
+            return false;
+        }
+        use crate::system_menu::SystemScreen;
+        let mut changed = false;
+        if input.cancel_edge {
+            changed = self.system_menu.cancel() || changed;
+            if changed {
+                self.ui_revision += 1;
+                return true;
+            }
+        }
+        let Some((px, py)) = input.pointer else {
+            return changed;
+        };
+        // Hover bookkeeping for highlight rendering.
+        if matches!(self.system_menu.screen, Some(SystemScreen::SaveGrid | SystemScreen::LoadGrid)) {
+            let hover = self.system_menu.hit_test_grid(px, py);
+            if hover != self.system_menu.hover_slot {
+                self.system_menu.hover_slot = hover;
+                changed = true;
+            }
+        }
+        if !input.pointer_click_edge {
+            if changed {
+                self.ui_revision += 1;
+            }
+            return changed;
+        }
+        changed = true;
+        self.ui_revision += 1;
+
+        // Confirm dialog input consumes clicks first.
+        if let Some((kind, slot)) = self.system_menu.confirm {
+            use crate::system_menu::{CONFIRM_NO_RECT, CONFIRM_YES_RECT};
+            if crate::system_menu::hit_test_pub(CONFIRM_YES_RECT, px, py) {
+                self.system_menu.confirm = None;
+                match kind {
+                    crate::system_menu::ConfirmKind::OverwriteSave => {
+                        let _ = self.write_save_slot(slot);
+                    }
+                    crate::system_menu::ConfirmKind::Load => {
+                        let _ = self.load_save_slot(slot);
+                        // Loading restores position; the menu closes back
+                        // to the game exactly like retail's load exit.
+                        self.system_menu.close();
+                    }
+                }
+            } else if crate::system_menu::hit_test_pub(CONFIRM_NO_RECT, px, py) {
+                self.system_menu.confirm = None;
+            }
+            return true;
+        }
+
+        match self.system_menu.screen {
+            Some(SystemScreen::Menu) => {
+                for (name, left, right) in crate::system_menu::MENU_BUTTONS {
+                    if py >= crate::system_menu::MENU_BUTTON_Y
+                        && py < crate::system_menu::MENU_BUTTON_Y + crate::system_menu::MENU_BUTTON_HEIGHT
+                        && px >= left
+                        && px <= right
+                    {
+                        match name {
+                            "data-save" => {
+                                // Retail gates the save grid on a saveable
+                                // state; the load grid is always openable.
+                                if self.save_point_available() {
+                                    self.system_menu.screen = Some(SystemScreen::SaveGrid);
+                                }
+                            }
+                            "data-load" => {
+                                self.system_menu.screen = Some(SystemScreen::LoadGrid);
+                            }
+                            "text-off" => {
+                                // TEXT OFF: momentary window hide — close
+                                // the menu and latch the window hidden
+                                // until the next advance click.
+                                self.text_hidden = true;
+                                self.system_menu.close();
+                            }
+                            "sidebar-option" => {
+                                self.system_menu.screen = Some(SystemScreen::SidebarOption);
+                            }
+                            "exit-menu" => {
+                                self.system_menu.close();
+                            }
+                            _ => {}
+                        }
+                        return true;
+                    }
+                }
+            }
+            Some(SystemScreen::SaveGrid) | Some(SystemScreen::LoadGrid) => {
+                let saving = self.system_menu.screen == Some(SystemScreen::SaveGrid);
+                if crate::system_menu::hit_test_pub(crate::system_menu::RETURN_RECT, px, py) {
+                    self.system_menu.screen = Some(SystemScreen::Menu);
+                    return true;
+                }
+                if crate::system_menu::hit_test_pub(crate::system_menu::PREV_RECT, px, py) {
+                    if self.system_menu.page > 0 {
+                        self.system_menu.page -= 1;
+                    } else {
+                        self.system_menu.page = crate::system_menu::GRID_PAGE_COUNT - 1;
+                    }
+                    return true;
+                }
+                if crate::system_menu::hit_test_pub(crate::system_menu::NEXT_RECT, px, py) {
+                    self.system_menu.page = (self.system_menu.page + 1) % crate::system_menu::GRID_PAGE_COUNT;
+                    return true;
+                }
+                if let Some(slot) = self.system_menu.hit_test_grid(px, py) {
+                    if saving {
+                        if slot <= crate::savestate::SAVE_SLOT_COUNT {
+                            if self.save_slot_info(slot).is_some() {
+                                // Occupied slot: retail asks overwrite
+                                // confirmation.
+                                self.system_menu.confirm =
+                                    Some((crate::system_menu::ConfirmKind::OverwriteSave, slot));
+                            } else {
+                                let _ = self.write_save_slot(slot);
+                            }
+                        }
+                    } else if self.save_slot_info(slot).is_some() {
+                        self.system_menu.confirm =
+                            Some((crate::system_menu::ConfirmKind::Load, slot));
+                    }
+                    return true;
+                }
+            }
+            Some(SystemScreen::SidebarOption) => {
+                if crate::system_menu::hit_test_pub(crate::system_menu::SIDEBAR_RETURN_RECT, px, py) {
+                    self.system_menu.screen = Some(SystemScreen::Menu);
+                    return true;
+                }
+                for (index, rect) in crate::system_menu::SIDEBAR_ROWS.iter().enumerate() {
+                    if crate::system_menu::hit_test_pub(*rect, px, py) {
+                        self.system_menu.sidebar_type = index as u32;
+                        return true;
+                    }
+                }
+            }
+            None => {}
+        }
+        changed
+    }
+
+    /// Grid-cell content for the compositor: the slot info surface
+    /// probed per visible slot. Hosts never call this directly — the
+    /// composite path builds it — but tests exercise it.
+    pub fn system_menu_cells(&self) -> Vec<crate::system_menu::SlotCellContent> {
+        let mut cells = Vec::new();
+        for local in 0..crate::system_menu::GRID_SLOTS_PER_PAGE {
+            let slot = self.system_menu.page * crate::system_menu::GRID_SLOTS_PER_PAGE + local + 1;
+            let info = self.save_slot_info(slot);
+            cells.push(crate::system_menu::SlotCellContent {
+                slot,
+                preview: info.as_ref().map(|(_, preview)| preview.clone()),
+                date_text: info.as_ref().map(|(unix, _)| format_save_date(*unix)),
+            });
+        }
+        cells
+    }
+
     /// GPL G_SKIP visual finalization: when a skip interrupt ends an effect
     /// wait before its wall-clock deadline, the underlying visual completes
     /// instantly rather than hanging mid-blend (the retail G_SKIP branches
@@ -2225,6 +2468,12 @@ impl LeafSession {
             // skipping even when the player clicks the mode off.
             self.read_skip_mode = false;
         }
+        // TEXT OFF latch: any advance click restores the window (retail's
+        // text-off is a momentary hide-until-click).
+        if click && self.text_hidden {
+            self.text_hidden = false;
+            self.ui_revision += 1;
+        }
 
         // Every pump is one 1/60s virtual frame, whatever the frame does —
         // printing, waiting out a pacing deadline, or executing. This is the
@@ -2263,8 +2512,10 @@ impl LeafSession {
         // interpreter/typewriter suspend wholesale — retail's exec-mode
         // switch runs either EXEC_ControlLang or backLog.Exec, never both.
         // Effect/audio completion passes above already ran (they are
-        // render-thread asynchronous in retail too).
-        if self.backlog_viewer.open {
+        // render-thread asynchronous in retail too). The system-menu exec
+        // modes (saveWnd/systemWnd) suspend identically: retail runs the
+        // menu's Exec instead of the interpreter while they are open.
+        if self.backlog_viewer.open || self.system_menu.is_open() {
             return Ok(events);
         }
 
@@ -2690,10 +2941,11 @@ impl LeafSession {
                 noise.apply(&mut frame, self.noise_pattern.as_deref(), self.virtual_ms);
             }
         }
-        let message_report = if transition_active {
+        let message_report = if transition_active || self.text_hidden {
             // GPL g_disp sets sysInf.bShowMsgwin = off for the whole blocking
             // poll: the message window (plate, text, keywait chrome) vanishes
-            // while a background transition runs.
+            // while a background transition runs. The TEXT OFF menu latch
+            // applies the same suppression until the next advance click.
             WindowDrawReport {
                 plate_utf8_sha256: String::new(),
                 plate_lines: Vec::new(),
@@ -2751,6 +3003,23 @@ impl LeafSession {
                 &mut frame,
                 &self.backlog,
                 &self.backlog_viewer,
+                &self.font_data,
+                self.retail_font.as_deref(),
+                &self.widths,
+            )?;
+        }
+        // GPL saveWnd/systemWnd modal render: the system menu composites
+        // its backdrop + dynamic slot text over the dimmed snapshot,
+        // exactly the backlog's layering discipline. The two modals are
+        // mutually exclusive at the input level, so ordering between them
+        // never matters in practice; the menu draws last regardless.
+        if self.system_menu.is_open() {
+            let cells = self.system_menu_cells();
+            crate::system_menu::draw_system_menu(
+                &mut frame,
+                &self.system_menu,
+                &self.system_menu_images,
+                &cells,
                 &self.font_data,
                 self.retail_font.as_deref(),
                 &self.widths,

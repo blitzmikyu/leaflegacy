@@ -11,7 +11,7 @@
 //!   Y / L1            backlog open/close
 //!   R1 / L2           ctrl-skip fast-forward (held)
 //!   Select            read-skip mode toggle (edge)
-//!   Start             consumed, unbound (system menu placeholder)
+//!   Start             system-menu open/cancel (the engine-modal screens)
 //!   D-pad/stick/hat   directions (choice navigation + backlog scroll)
 
 /// Android keycodes for the buttons this layer consumes (API-stable
@@ -53,6 +53,9 @@ pub struct PadSnapshot {
     pub backlog_edge: bool,
     pub ctrl_skip_held: bool,
     pub read_skip_edge: bool,
+    /// System-menu open edge (Start) — the binding the mapping table
+    /// documented as the system-menu placeholder from the beginning.
+    pub menu_edge: bool,
     pub up_edge: bool,
     pub down_edge: bool,
     pub up_held: bool,
@@ -67,6 +70,7 @@ enum Group {
     Backlog,
     CtrlSkip,
     ReadSkip,
+    Menu,
 }
 
 /// The pad translation state. Feed events, snapshot once per host frame.
@@ -88,6 +92,7 @@ pub struct GamepadInput {
     prev_cancel: bool,
     prev_backlog: bool,
     prev_read_skip: bool,
+    prev_menu: bool,
     prev_up: bool,
     prev_down: bool,
     prev_left: bool,
@@ -124,6 +129,7 @@ impl GamepadInput {
             prev_cancel: false,
             prev_backlog: false,
             prev_read_skip: false,
+            prev_menu: false,
             prev_up: false,
             prev_down: false,
             prev_left: false,
@@ -196,7 +202,10 @@ impl GamepadInput {
                 self.refresh_directions();
                 true
             }
-            KEYCODE_BUTTON_START => true, // consumed, unbound
+            KEYCODE_BUTTON_START => {
+                self.set_contribution(Group::Menu, contributor, pressed);
+                true
+            }
             _ => false,
         }
     }
@@ -238,6 +247,7 @@ impl GamepadInput {
         let backlog = self.group_held(Group::Backlog);
         let read_skip = self.group_held(Group::ReadSkip);
         let ctrl_skip = self.group_held(Group::CtrlSkip);
+        let menu = self.group_held(Group::Menu);
         let up_edge = repeat_edge(self.dir_up, self.prev_up, &mut self.up_held_frames);
         let down_edge = repeat_edge(self.dir_down, self.prev_down, &mut self.down_held_frames);
         let _left_edge = repeat_edge(self.dir_left, self.prev_left, &mut self.left_held_frames);
@@ -248,17 +258,19 @@ impl GamepadInput {
             backlog_edge: backlog && !self.prev_backlog,
             ctrl_skip_held: ctrl_skip,
             read_skip_edge: read_skip && !self.prev_read_skip,
+            menu_edge: menu && !self.prev_menu,
             up_edge,
             down_edge,
             up_held: self.dir_up,
             down_held: self.dir_down,
-            any_activity: confirm || cancel || backlog || read_skip || ctrl_skip
+            any_activity: confirm || cancel || backlog || read_skip || ctrl_skip || menu
                 || self.dir_up || self.dir_down || self.dir_left || self.dir_right,
         };
         self.prev_confirm = confirm;
         self.prev_cancel = cancel;
         self.prev_backlog = backlog;
         self.prev_read_skip = read_skip;
+        self.prev_menu = menu;
         self.prev_up = self.dir_up;
         self.prev_down = self.dir_down;
         self.prev_left = self.dir_left;
@@ -387,10 +399,17 @@ mod tests {
     }
 
     #[test]
-    fn start_is_consumed_without_binding() {
+    fn start_produces_the_menu_edge() {
         let mut pad = GamepadInput::new();
         assert!(pad.key_event(KEYCODE_BUTTON_START, true));
         let snap = pad.take_snapshot();
-        assert!(!snap.confirm_edge && !snap.cancel_edge && !snap.any_activity);
+        assert!(snap.menu_edge);
+        assert!(snap.any_activity);
+        // held start does not re-edge
+        assert!(!pad.take_snapshot().menu_edge);
+        pad.key_event(KEYCODE_BUTTON_START, false);
+        pad.take_snapshot();
+        pad.key_event(KEYCODE_BUTTON_START, true);
+        assert!(pad.take_snapshot().menu_edge);
     }
 }

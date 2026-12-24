@@ -192,6 +192,41 @@ impl InteractiveHost {
         }
 
         let mut click = false;
+        // System-menu choreography: the engine is the modal authority,
+        // mirroring the backlog discipline exactly. The menu open edge
+        // (retail right-click, or pad Start) opens the root screen or
+        // unwinds one level when already open — retail's right-click-
+        // cancel semantics.
+        let menu_edge = input.menu_edge || pad.menu_edge;
+        if menu_edge {
+            if self.session.system_menu_open() {
+                self.session.system_menu_input(leaflegacy_runtime::system_menu::SystemMenuInput {
+                    cancel_edge: true,
+                    ..Default::default()
+                });
+            } else if !self.session.backlog_open() {
+                self.session.open_system_menu();
+            }
+        }
+        if self.session.system_menu_open() {
+            let pointer = input
+                .pointer
+                .map(|p| (p.x.round() as i32, p.y.round() as i32));
+            let pointer_click = input.pointer.map(|p| p.click_edge).unwrap_or(false);
+            // The menu consumes both the pointer click AND keyboard
+            // accept/cancel: accept behaves as a click at the current
+            // hover position is NOT retail behavior (the retail screens
+            // are pointer-first), so keyboard accept does nothing inside
+            // the menu beyond cancel unwinding.
+            self.session.system_menu_input(leaflegacy_runtime::system_menu::SystemMenuInput {
+                cancel_edge,
+                pointer,
+                pointer_click_edge: pointer_click,
+                accept_edge,
+            });
+            click = false;
+        }
+
         // Backlog choreography: the engine is the modal authority.
         if backlog_edge {
             if self.session.backlog_open() {
@@ -207,18 +242,21 @@ impl InteractiveHost {
             click = false;
         }
 
-        // Quick-save/load slot 1 (F2/F3 in the retail binding).
-        if input.save_edge {
+        // Quick-save/load slot 1 (F2/F3 in the retail binding). Gated
+        // out while the system menu is open — the modal grid is the
+        // save/load surface then, and hotkeys behind it would be a
+        // parallel path the retail exec modes do not have.
+        if input.save_edge && !self.session.system_menu_open() {
             let _ = self.session.write_save_slot(1);
         }
-        if input.load_edge {
+        if input.load_edge && !self.session.system_menu_open() {
             let _ = self.session.load_save_slot(1);
         }
 
         let choice_active = self.session.choice_presented();
         if choice_active {
             self.handle_choice_input(accept_edge, input, up_edge, down_edge);
-        } else if !self.session.backlog_open() {
+        } else if !self.session.backlog_open() && !self.session.system_menu_open() {
             click = accept_edge || input.pointer.map(|p| p.click_edge).unwrap_or(false);
         }
 

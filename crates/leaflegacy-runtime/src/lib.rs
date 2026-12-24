@@ -11,6 +11,7 @@ pub mod resources;
 pub mod savestate;
 pub mod scene;
 pub mod session;
+pub mod system_menu;
 pub mod system_ui;
 pub mod text;
 
@@ -25,5 +26,6 @@ pub use session::{ChoiceItem, LeafSession, PumpEvents, ScenarioReadFlags, Sessio
 pub use backlog::{Backlog, BacklogPage};
 pub use backlog_ui::{BacklogDrawReport, BacklogViewer};
 pub use savestate::{SaveSlotData, SceneSaveData, ScenarioFlagStore};
+pub use system_menu::{ConfirmKind, SystemMenuImages, SystemMenuInput, SystemMenuState, SystemScreen};
 pub use system_ui::{KusariWindowChrome, SystemDrawReport, SystemImages, draw_kusari_window_frame, draw_system_chrome};
 pub use text::{MessageDrawReport, MessagePlayback, MessageWait, WidthOracle, WindowDrawReport, draw_kusari_name_plate, draw_message, draw_window_text, hybrid_width_oracle, wrap_message_text};

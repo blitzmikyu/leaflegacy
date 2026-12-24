@@ -37,6 +37,7 @@ pub struct DesktopInput {
     down_edge: bool,
     read_skip_edge: bool,
     backlog_edge: bool,
+    menu_edge: bool,
     save_edge: bool,
     load_edge: bool,
     // Pointer state in window pixels; mapping into engine-viewport
@@ -117,6 +118,11 @@ impl DesktopInput {
         if button == MouseButton::Left && state == ElementState::Pressed {
             self.pointer_click_edge = true;
         }
+        // Retail binding: right-click is the system-menu open/cancel
+        // edge (the retail engine's RClick system-menu invocation).
+        if button == MouseButton::Right && state == ElementState::Pressed {
+            self.menu_edge = true;
+        }
     }
 
     /// Drain the accumulated input into one InputFrame, mapping the
@@ -132,6 +138,7 @@ impl DesktopInput {
             ctrl_skip_held: self.ctrl_held,
             read_skip_edge: self.read_skip_edge,
             backlog_edge: self.backlog_edge,
+            menu_edge: self.menu_edge,
             save_edge: self.save_edge,
             load_edge: self.load_edge,
             pointer: self.map_pointer(rect),
@@ -143,6 +150,7 @@ impl DesktopInput {
         self.down_edge = false;
         self.read_skip_edge = false;
         self.backlog_edge = false;
+        self.menu_edge = false;
         self.save_edge = false;
         self.load_edge = false;
         self.pointer_click_edge = false;

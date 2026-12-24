@@ -37,6 +37,10 @@ pub struct InputFrame {
     pub read_skip_edge: bool,
     /// F1 backlog open/close edge, or pad equivalent.
     pub backlog_edge: bool,
+    /// System-menu open edge: right-click in the retail binding, or the
+    /// pad menu button per platform. Opens/closes the engine-modal
+    /// system screens (save/load/sidebar-option).
+    pub menu_edge: bool,
     /// F2/F3 quicksave/quickload edges.
     pub save_edge: bool,
     pub load_edge: bool,
@@ -86,13 +90,33 @@ pub struct SemanticInput {
 impl SemanticInput {
     /// Resolve raw platform input against the modal state. `backlog_open`
     /// is the engine-authoritative state probed through the FFI/session;
-    /// `choice_presented` is the pump-event/phase fact.
+    /// `choice_presented` is the pump-event/phase fact. `menu_open` is the
+    /// system-menu modal authority (the save/load/system screens): while
+    /// open, advance clicks are swallowed exactly like the backlog modal —
+    /// the screens are pointer-driven and the host routes pointer input
+    /// into the engine's menu-input surface rather than this semantic
+    /// struct, so the menu branch only needs to suppress the click.
     pub fn resolve(input: &InputFrame, backlog_open: bool, choice_presented: bool) -> Self {
+        Self::resolve_with_menu(input, backlog_open, choice_presented, false)
+    }
+
+    /// The full modal matrix including the system-menu authority.
+    pub fn resolve_with_menu(
+        input: &InputFrame,
+        backlog_open: bool,
+        choice_presented: bool,
+        menu_open: bool,
+    ) -> Self {
         let mut out = SemanticInput {
             ctrl_skip: input.ctrl_skip_held,
             read_skip_toggle: input.read_skip_edge,
             ..SemanticInput::default()
         };
+        if menu_open {
+            out.consumed_by_modal = true;
+            out.click = false;
+            return out;
+        }
         if backlog_open {
             // While the backlog display is open, input routes to it and
             // text advance is swallowed (GPL modal authority; the engine
@@ -165,5 +189,16 @@ mod tests {
         let semantic = SemanticInput::resolve(&input, true, false);
         assert!(semantic.ctrl_skip);
         assert!(semantic.read_skip_toggle);
+    }
+
+    #[test]
+    fn system_menu_swallows_advance() {
+        let input = InputFrame { accept_edge: true, ..Default::default() };
+        let semantic = SemanticInput::resolve_with_menu(&input, false, false, true);
+        assert!(!semantic.click);
+        assert!(semantic.consumed_by_modal);
+        // closed menu passes the click through
+        let semantic = SemanticInput::resolve_with_menu(&input, false, false, false);
+        assert!(semantic.click);
     }
 }
