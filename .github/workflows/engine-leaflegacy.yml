@@ -111,11 +111,9 @@ jobs:
             --platform android \
             --variant '${{ inputs.variant || 'debug' }}' \
             --abis arm64-v8a,x86_64 \
-            --input-path android \
-            --input-path host/godot \
-            --input-path crates \
-            --input-path .github/workflows/engine-leaflegacy.yml \
-            --input-note 'godot=4.5.1 mono; editor_sha256=b61697dd6921da76e3d2358ab592263dfaae398d0ac1229e82eab7e4a7c36cbf; templates_sha256=c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e'
+            --upstream "leaflegacy|https://github.com/blitzmikyu/leaflegacy|${GITHUB_SHA}|MPL-2.0" \
+            --input-note 'godot=4.5.1 mono; editor_sha256=b61697dd6921da76e3d2358ab592263dfaae398d0ac1229e82eab7e4a7c36cbf; templates_sha256=c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e' \
+            --input-note 'leaflegacy repo is its own upstream: input provenance is the repository pin above, matching the nscripter/ONScripter-Yuri consume shape'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
