@@ -128,8 +128,16 @@ pub struct EveTextLine {
     /// mes row index consumed (operand for op 51, vars[a] for op 54).
     pub row_index: i64,
     pub text: String,
-    /// Per-row metadata pair (uninterpreted, evidence correlation only).
+    /// Per-row (text_length, voice_length) copy-length pair — the C8-
+    /// corrected reading of the second/third u32 tables.
     pub row_metadata: Option<(u32, u32)>,
+    /// C8 voice linkage: the voice.pak member name embedded in the row
+    /// data region (`asa05001.wav`), `Some(None)` for unvoiced rows,
+    /// `None` when the row lookup itself failed. Retail copies this
+    /// string into the interpreter voice buffer at +0x14 and starts the
+    /// waveOut voice channel (FUN_00421e10 → voice.pak) alongside the
+    /// text print when the voice-enable flag is set.
+    pub voice_member: Option<Option<String>>,
     /// Text-mode state (+0x94d98) most recently written by op 100/701.
     pub text_mode: u32,
     /// Whether this was the wait-flag variant (op 55 / EV_MSG_VAR path).
@@ -197,6 +205,16 @@ pub enum EveVisualOp {
     MusicCommand { command: u32 },
     /// op-113 terminal sound cleanup.
     SoundCleanup,
+    /// C8: row-embedded voice playback — the retail FUN_00415eb0/
+    /// FUN_00421e10 chain. Emitted at the EV_MSG-family print of a row
+    /// whose embedded voice string is nonempty: the member name is the
+    /// exact byte content of the row's voice string, resolved by the
+    /// host against voice.pak (22,050 Hz mono mu-law — decode proven in
+    /// C5). Retail gates playback on the voice-enable flag DAT_00520874
+    /// (user config); the headless stream records the linkage
+    /// unconditionally — presence is the execution evidence, the enable
+    /// gate is host presentation policy.
+    VoiceStart { member: String, row: i64 },
     /// op-90/91 timed wait consumed in virtual frames.
     TimedWait { frames: u32 },
     /// op-64 engine flag write (DAT_0051ef34) — input to the op-41 variant
@@ -1540,17 +1558,27 @@ impl EveVm {
         if self.lines.len() >= self.config.evidence_line_cap {
             return;
         }
-        let (text, metadata) = if row >= 0 {
+        let (text, metadata, voice) = if row >= 0 {
             match self.mes.rows.get(row as usize) {
                 Some(bytes) => (
                     leaflegacy_formats::mes_row_text(bytes),
                     self.mes.row_metadata(row as usize),
+                    self.mes.row_voice(row as usize).flatten(),
                 ),
-                None => (format!("<row {row} out of range>"), None),
+                None => (format!("<row {row} out of range>"), None, None),
             }
         } else {
-            (format!("<negative row {row}>"), None)
+            (format!("<negative row {row}>"), None, None)
         };
+        // C8: the retail voice linkage. A voiced row starts the waveOut
+        // voice channel alongside the print — emit the semantic op before
+        // the line so stream order matches the retail choreography.
+        if let Some(member) = &voice {
+            self.visual_op(EveVisualOp::VoiceStart {
+                member: member.clone(),
+                row,
+            });
+        }
         self.lines.push(EveTextLine {
             eve_file: self.eve_file.clone(),
             entry: self.entry_index,
@@ -1559,6 +1587,7 @@ impl EveVm {
             row_index: row,
             text,
             row_metadata: metadata,
+            voice_member: if metadata.is_some() { Some(voice) } else { None },
             text_mode: self.text_mode,
             wait_variant,
         });
@@ -1615,21 +1644,32 @@ mod tests {
         for w in script {
             eve.extend_from_slice(&w.to_le_bytes());
         }
-        // mes: count rows.
+        // mes: count rows — the C8-corrected layout: text-length table,
+        // voice-length table, and the voice bytes embedded after each
+        // row's text. Test rows are unvoiced: voice string is the lone
+        // NUL byte (length 1), matching the corpus's unvoiced shape.
         let mut mes = (rows.len() as u32).to_le_bytes().to_vec();
         let mut offsets = Vec::new();
+        let mut text_lengths = Vec::new();
+        let mut voice_lengths = Vec::new();
         let mut region: Vec<u8> = Vec::new();
         for row in rows {
             offsets.push(region.len() as u32);
+            let text_len = row.len() as u32 + 1;
+            text_lengths.push(text_len);
+            voice_lengths.push(1u32);
             region.extend_from_slice(row.as_bytes());
             region.push(0);
+            region.push(0); // empty voice string (lone NUL)
         }
         for offset in &offsets {
             mes.extend_from_slice(&offset.to_le_bytes());
         }
-        for _ in rows {
-            mes.extend_from_slice(&0u32.to_le_bytes());
-            mes.extend_from_slice(&0u32.to_le_bytes());
+        for len in &text_lengths {
+            mes.extend_from_slice(&len.to_le_bytes());
+        }
+        for len in &voice_lengths {
+            mes.extend_from_slice(&len.to_le_bytes());
         }
         mes.extend_from_slice(&region);
 
@@ -1828,13 +1868,16 @@ mod tests {
             offsets.push(region.len() as u32);
             region.extend_from_slice(row.as_bytes());
             region.push(0);
+            region.push(0); // empty voice string (lone NUL) — C8 layout
         }
         for offset in &offsets {
             mes.extend_from_slice(&offset.to_le_bytes());
         }
+        for row in rows {
+            mes.extend_from_slice(&(row.len() as u32 + 1).to_le_bytes());
+        }
         for _ in rows {
-            mes.extend_from_slice(&0u32.to_le_bytes());
-            mes.extend_from_slice(&0u32.to_le_bytes());
+            mes.extend_from_slice(&1u32.to_le_bytes());
         }
         mes.extend_from_slice(&region);
 

@@ -241,13 +241,20 @@ The recovered table makes the dense small-integer motifs readable:
    470/480 families). 451/470/16/54/91/323 have zero corpus uses and
    remain decompilation-mapped only (implemented but not behaviorally
    exercised — no corpus input reaches them).
-3. **mes metadata pairs** narrowed but unproven: FUN_004163f0 shows rows
-   are copied by an explicit byte length read from a third u32 table —
-   the retail row-extraction does NOT use the 8-byte metadata pairs as
-   copy lengths. Empirically both fields are small odd-dominant values in
-   1..120 with no correlation to string lengths, character counts, or row
-   spans across 57k rows; they are plausibly voice-group/voice-index or
-   display-timing pairs. Uninterpreted — C8 scope.
+3. ~~mes metadata pairs~~ **CLOSED in phase C8 (2026-12-24)** — the
+   "8-byte metadata pairs" reading was a misparse. FUN_004163f0's three
+   u32 tables are per-row: offsets, **text byte lengths** (the retail
+   copy length, NUL terminator included), and **voice-string byte
+   lengths**. The row data region span is exactly text+voice contiguous
+   (corpus proof: 57,505/57,505 rows exact, zero exceptions), and the
+   voice bytes are a NUL-terminated ASCII voice.pak member name embedded
+   in the row itself (`asa05001.wav`) — the lone-NUL empty string for
+   unvoiced rows. 7,548/57,505 rows are voiced; 7,548/7,548 names
+   resolve byte-exactly against the retail voice.pak inventory (100%,
+   zero misses). Retail copies the voice string into the interpreter
+   object at +0x14 and plays it through the waveOut voice channel
+   (FUN_00421e10 → voice.pak) when the voice-enable config flag
+   DAT_00520874 is set. Evidence: `evidence/comic99-voice-0001/`.
 4. **The second dispatch family** (VA 0x415ae0/0x415a44) attribution.
 5. **The sim systems** — calendar/schedule/stats/shop — are native in
    Comic.exe; the bytecode only choreographs events. **C4 boundary
@@ -307,7 +314,7 @@ could not.
 | C5. Visual/audio slice | grp/c16/msk compositing, mu-law voice, text geometry | 2–4 h | **DONE (2026-12-23, ~3.5 h actual incl. rebase-switchover rework)** — patch 0134, real scene frames rendering green; see §8 |
 | C6. Sim systems | calendar/stats/schedule/shop native reversing | 4–6 h | highest risk — stub log gives exact invocation census (76/77 ×296, 490 ×116 in-corpus) |
 | C7. Second-dispatch attribution | the 0x415ae0-family VM | 1–3 h | |
-| C8. mes metadata + voice linkage | the 8-byte row metadata | 0.5–1 h | narrowed in C4: not copy-lengths; voice-group/index or display-timing hypothesis |
+| C8. mes metadata + voice linkage | the 8-byte row metadata | 0.5–1 h | **DONE (2026-12-24, ~1 h actual)** — row-embedded voice member names; corpus proof 7,548/7,548 hits, zero misses; VM emits VoiceStart semantic ops |
 | **Total to playable** | | **~8–14 h remaining** | |
 
 ADV-only fallback caps at C4+C5 (~4–7 h). The scoping plan's original
@@ -614,3 +621,92 @@ Evidence `evidence/comic99-sim-0001/` (gitignored, local-only):
 5. The item/skill record tables (DAT_00472b00 family — doujinshi item
    inventory with stride 0x68) are inventoried but their gameplay
    semantics (which items affect which stats) are not fully mapped.
+
+## 10. Phase C8 — the voice linkage (2026-12-24)
+
+The last open question of the mes generation: how script text rows tie to
+the voice.pak mu-law members. The answer turned out simpler than every
+hypothesis the earlier lanes carried — and it simultaneously corrected a
+structural misreading of the MES container itself.
+
+### 10.1 The mechanism — rows literally embed voice filenames
+
+FUN_004163f0 (the retail row-read, re-decompiled in the C6 export) copies
+row bytes using THREE parallel u32 tables indexed by row: offsets at
+`piVar2[1+row]`, **text byte lengths** at `piVar2[count+1+row]`, and a
+third value at `piVar2[2*count+1+row]`. The C4 lane read tables 2+3 as
+opaque "8-byte metadata pairs" and concluded they were NOT copy lengths
+because neither field correlates with the string length. That conclusion
+was wrong in a subtle way: the second table IS the text copy length —
+including the NUL terminator — and the third table is the byte length of
+a SECOND NUL-terminated string embedded in the row data immediately
+after the text: the voice.pak member filename (`asa05001.wav`), or the
+lone-NUL empty string (length 1) when the row is unvoiced.
+
+The retail runtime path: FUN_004163f0 copies the voice string into the
+interpreter object at +0x14 and sets +0x118 when it is nonempty;
+FUN_00415eb0 (the EV_MSG print path) then calls FUN_00421e10(+0x14) when
+the voice-enable config flag DAT_00520874 is set — the waveOut voice
+channel open against voice.pak with the embedded member name. Voice
+playback is gated on the user's voice-enable config; the LINKAGE is
+unconditional row data.
+
+### 10.2 The corpus proof (signature-level, same standard as the eve lane)
+
+`evidence/comic99-voice-0001/comic99-voice-corpus-proof.json`:
+
+- **57,505/57,505 rows** across the ten heroine .mes files have row data
+  spans EXACTLY equal to text-length + voice-length, contiguous, zero
+  exceptions — the structural signature proof. One wrong assumption
+  about the layout desynchronizes every row; perfect contiguity across
+  57k rows is statistically decisive.
+- **7,548 rows carry a voice member name; 7,548/7,548 resolve
+  byte-exactly against the retail voice.pak member inventory — a 100%
+  hit rate with zero misses.** 49,957 rows carry the empty voice string
+  (correctly silent).
+- Member naming is heroine-stem prefixed: asa/aya/chi/com/rei/miz/yu
+  direct, eim→`ei` (with one `e07` family), iku→`ik`, min→`mn` — the
+  same compression the bustup stem table shows.
+
+### 10.3 Implementation
+
+- `leaflegacy-formats mes.rs`: corrected parser — three parallel tables,
+  span-exactness validation (a corrupt length table now fails parse
+  rather than silently misreading), `row_voice()` exposing the embedded
+  member name. The old metadata-pair view is retained as deprecated
+  (text_length, voice_length) for evidence-chain source compatibility.
+- `leaflegacy-vm mesvm.rs`: `EveTextLine.voice_member` records the
+  linkage per emitted line; the VM emits `EveVisualOp::VoiceStart {
+  member, row }` at the print of every voiced row — the semantic
+  operation the host audio layer consumes, mirroring the retail
+  waveOut-channel choreography. The voice-enable config gate is host
+  presentation policy, not execution semantics.
+- `leaflegacy-comic99-visual` proof: voice evidence now records the
+  PROVEN linkage — voiced/unvoiced row census, resolution misses (zero),
+  and mu-law decode probes of the emitted members.
+
+### 10.4 Behavioral evidence and regression
+
+`evidence/comic99-voice-0001/`: zeroed-sim asa-entry0 boot emits
+VoiceStart for rows 1/20 (`asa05001.wav` 905 ms, `asa05002.wav` 812 ms —
+22,050 Hz mono mu-law format-7, pcm hashes recorded), 29 unvoiced rows
+correctly silent, zero resolution misses. The capture hashes byte-exact
+match the frozen C5/C6 regression series (`9b9a3af8…`/`0d0d1ed0…`/
+`f7621baf…`) — the voice wiring is additive-only against the visual
+slice. Rust suite green (39+39), python suite green (100 tests).
+
+### 10.5 Honest residuals
+
+1. The voice-enable config gate (DAT_00520874) and the waveOut mixing
+   are host presentation — the headless slice records the linkage, the
+   FFI host contract owns playback policy.
+2. Voice playback ducking/stop choreography (FUN_004220b0 close,
+   FUN_00422490 — e.g. on text-mode transitions) is documented at the
+   function level but not modeled in the semantic op stream; the ADV
+   slice's VoiceStart-only stream is the linkage assertion, per-line
+   exclusivity matches retail's single voice channel.
+3. The python extraction tooling treats rows as opaque spans — text+voice
+   travel together, so roundtrip byte-exactness is preserved unchanged.
+   A future translation reinsertion lane must rebuild the row span as
+   translated-text + original-voice-bytes (the voice tail is invariant
+   under translation).
