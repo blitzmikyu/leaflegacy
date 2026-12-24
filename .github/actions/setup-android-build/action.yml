@@ -1,0 +1,29 @@
+name: setup-android-build
+description: Install the pinned Android SDK platform, build tools, NDK, and CMake used by engine builds.
+inputs:
+  ndk_version:
+    required: false
+    default: '28.0.13004108'
+  cmake_version:
+    required: false
+    default: '3.31.1'
+  platform:
+    required: false
+    default: 'android-36'
+  build_tools:
+    required: false
+    default: '36.0.0'
+runs:
+  using: composite
+  steps:
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Install Android build components
+      shell: bash
+      run: |
+        yes | sdkmanager "platform-tools" "platforms;${{ inputs.platform }}" "build-tools;${{ inputs.build_tools }}" "ndk;${{ inputs.ndk_version }}" "cmake;${{ inputs.cmake_version }}"
+    - name: Export Android paths
+      shell: bash
+      run: |
+        echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/${{ inputs.ndk_version }}" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/${{ inputs.ndk_version }}" >> "$GITHUB_ENV"
