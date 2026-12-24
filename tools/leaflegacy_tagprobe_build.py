@@ -11,7 +11,7 @@ Two patches:
 Output: D:/tmp/tagprobe/SDT.PAK (full archive, all members type-0 stored).
 """
 import sys
-sys.path.insert(0, '/mnt/d/Devin/kotohako/tools')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import leaflegacy as ll
 from pathlib import Path
 
