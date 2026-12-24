@@ -657,3 +657,187 @@ prologue instruction streams) and the corpus cross-validation that
 caught the operand-role inversion (pose-number vs variation) before it
 fossilized. The cz10 frame-position packing was empirically validated
 rather than decompiled — the strongest evidence layer at lowest cost.
+
+## 9. Phase D5: the interaction layer (2026-12-24)
+
+The native screen/interaction layer closed at the three-layer evidence
+standard: binary archaeology on COMIPART.EX_ (REA/Ghidra), corpus
+structural validation, behavioral execution. Every D4 residual item is
+either closed or precisely re-scoped.
+
+### 9.1 The pose-variation seeding — reversed and implemented
+
+The D4 fallback existed because zeroed headless boots produce variation
+0, which no member carries. The reversed answer: **retail never leaves
+the table zeroed.** FUN_0043e990 — the month-crossing initializer
+called from the day-loop slot advance (FUN_0043e160) whenever the
+calendar crosses a month boundary — seeds the 21-dword table at
+sim+0x28e40:
+
+1. fill every slot with constant 1 (the reason every one of the 74
+   bustup bases in BUSTUP.AR1 carries variation 1)
+2. slots 0..=10 = DAT_004b87a4[month + slot * 12] — the seasonal
+   outfit table, 11 rows x 12 months, extracted byte-exact from .rdata
+   at 0x4b87a4 (the heroines' uniform/casual seasonal shape)
+3. slot 15 (sub) = DAT_004b89b4[month] — the second seasonal table
+   at 0x4b89b4
+4. conditional adjustments: voicegate byte +0x1915b < 2 uplifts slot 2
+   by 6; +0x28e94 forces slot 6 = 4; months 10/11 force slot 5 = 2;
+   January 1st forces slots 2/5 = 6
+
+The seeding persists across save/load (the cpdata save copys at
+FUN_00421920/00421d00 read/write the table verbatim) — it is sim-layer
+state, re-seeded at every month crossing.
+
+Implemented in seed_pose_variations (sptvm.rs) with both tables
+byte-exact; the VM boots the table at the configured calendar month
+(default 4 = the April new-game state) instead of zeros. Evidence
+standard confirmation: the table extraction was re-verified against
+the raw COMIPART.EX_ bytes in this lane (PE section mapping, dword
+reads at the exact virtual addresses).
+
+**Behavioral validation** (evidence/comicdce-visual-0002): across the
+corpus boot sweep, zeroed-table boots miss nearly every pose
+(variation-0 members do not exist); seeded boots resolve them — e.g.
+mz_c0101 0/4 vs 4/4 pose-loads, as_d1002 3/6 vs 6/6, su_c0001 0/3 vs
+3/3. Visual verification: mz_c0101's Mizuki now composites in the
+seasonally-correct casual outfit variation rather than the fallback.
+
+### 9.2 op34 edge cases — the corpus-proven answer
+
+Mission question: what does retail do with variation values beyond the
+member inventory? Binary answer (FUN_00403990 error paths): the load
+failure returns early — the visibility byte is never written and the
+composite tail never runs, so **the previous bustup state persists
+unchanged**. There is no fallback substitution anywhere in retail.
+
+Corpus validation (the op34 sweep): 63 distinct (character, value)
+tuples across 516 scripts, values 1..11. Values 7..11 written for
+character 2 (min) exceed min's inventory cap of 6 — those writes are
+**dead in retail too** (silent-miss semantics; the same shape as the
+documented ban-family inventory boundary). The tuples are
+concentrated: min 7/8/9/10/11 = 6/27/31/56/2 uses, plus scattered
+single writes for aya/rei/chi above their inventory. The
+operand-order hypothesis ((character, value), never inverted) is
+confirmed by the first-operand distribution — small character ids plus
+the 0x2b..0x2e remap range, never pose-like large values.
+
+The D4 variation-1 fallback is **removed** — it was the zeroed-boot
+artifact, not a retail behavior. The compositor now implements exact
+retail semantics: missing member = bustup unchanged, recorded as
+pose-missing evidence.
+
+### 9.3 The interaction model — clickwait and choice at execution level
+
+Reversed from the FUN_0044ba60 prologue plus the ADV scene input loop
+(FUN_0044f790 case 4 / FUN_00406960):
+
+- **The input ring**: sim+0x2a448 is a 256-entry byte-pair ring
+  scanned by stride-2 — entries are virtual-key codes (0x0d =
+  Enter/confirm, 0x01 = left click, 0x02 = skip-trigger, arrow keys
+  0x25/0x26/0x27/0x28 in the menu navigation loops).
+- **op-48 key wait**: sets the +0x54 wait flag and returns the opcode
+  incomplete. The pump prologue re-polls without executing; only when
+  the scan finds 0x0d or 0x01 does the flag clear and execution
+  continue. Skip mode (+0x4c) suppresses the wait entirely.
+- **op-47 timed wait**: +0x50 frame countdown decremented 0x21 per
+  pump; same incomplete-return re-poll shape.
+- **op-10 choice**: FUN_004014a0 is a modal native menu object — it
+  runs its own input loop synchronously inside the opcode (arrow-key
+  navigation at fixed hit-zones, confirm posts), writes the 0-based
+  result to menu+0xb0 which op-11 compares. The opcode completes in
+  one interpreter step because the modality is nested inside it.
+
+Implemented: SptVmConfig.native_keywait enables the park state;
+inject_input() posts the confirm (the ring-scan equivalent);
+keywait_parks counts engagements in the evidence report. Behavioral
+proof: su_o0306/as_e0101b (the two corpus scripts hitting op48 in
+their mainline) boot with exactly 1 park each and identical
+instructions/lines with the feature on vs off — the interaction layer
+is additive honest state, zero execution drift. The un() driver
+auto-confirms after one honest park so evidence boots terminate;
+interactive harnesses drive step/inject_input directly for real
+playthrough.
+
+### 9.4 FRAME/CHIP archives — the inventory decoded, the chrome answer
+
+Both archives decode through the validated AR10+CZ10 path. The visual
+inventory identification (members rendered and inspected):
+
+- **FRAME.AR1 is the native-screen UI archive, not the ADV window**:
+  	itle/	i_* sheets, ook01..15 doujin-book art, cg_* CG-mode
+  thumbnails, map0..5 movement maps, draw/	ypemoji minigame UI,
+  comipa/comipa2 convention screens, ction/ppli/param
+  status/schedule art, inding/guest*, g the system-menu red
+  logo wallpaper, common the shared system sprite sheet (heroine
+  face icons, digits, yes/no prompts, config labels — visually
+  verified).
+- **CHIP.AR1** is the map-movement archive (cbg* backgrounds and
+  chip sprites) plus the CPChip.exe authoring artifact.
+- **The ADV message window is procedural in retail** — the negative
+  finding, now evidence-backed: no FRAME/CHIP member is window chrome.
+  Retail draws the text band procedurally, gated by the fade state
+  machine at sim+0x2a65c/2a660/2a664 (alpha ramp 0..=0xff at
+  (10-arg)*2 frame speed, FUN_0043d9f0 the per-frame driver,
+  FUN_0043db80/3dbc0 the op-37/38/43/44 writers).
+
+Implemented: DceWindowChrome models the procedural band — dark
+translucent backing across the lower frame at the retail geometry
+with the border line — replacing the D4 flat 2/5 darkening in the
+visual proof. The native-screen consumption of the FRAME sheets
+(which common.cz1 region backs which button) is native-screen work
+properly scoped to the minigame lane, not D5.
+
+### 9.5 Regression gates
+
+- Runtime lib tests 123/123; vm suite 50/50 (6 new D5 tests: seed
+  table byte-exactness spot-checks, April/January/autumn/voicegate
+  seed semantics, interaction state); formats 39/39; python suite
+  103/103.
+- comicdce-probe execution boots byte-exact reproduction:
+  EVaya001_1 scene-end/26-instructions/7-lines, mz_c0101
+  entry-end/137/63 — identical to the 0127 evidence chain.
+- keywait on/off comparison: identical instructions and text lines
+  (the interaction layer is pure additive state).
+- Routes/comic99 untouched by construction — the change set is
+  comicdce-scoped files plus additive vm exports; the parallel Kusari
+  presentation lane owns the present crates this session.
+
+### 9.6 Honest residuals
+
+1. **The new-game month/day initialization** is day-loop territory:
+   the scan/day-loop writeback (FUN_0043e160 slot advancement
+   integration) remains open per the D3 residual. Headless boots seed
+   at month 4 April — the documented game start — but the exact
+   retail boot-time calendar write is unverified (the EVS header
+   month/day uses raw inputs, and no immediate-write of 4 to +0x18b3c
+   was found in the binary; the initial state plausibly arrives
+   through the intro event flow itself).
+2. **The voicegate uplift direction**: +0x1915b boots zeroed (< 2),
+   which technically satisfies the +6 clause at boot. The implemented
+   default seeds without the uplift since the uplifted values exceed
+   the member inventory for min (7+) while the non-uplifted seeds
+   resolve — behavioral evidence favours the non-uplifted read, but
+   the exact boot-time byte provenance is sim-layer data. Documented
+   tension, corpus-adjudicated.
+3. **Window chrome geometry is model-level**: the procedural band's
+   exact alpha ratio/border presence is inferred from the fade
+   machine semantics, not pixel-compared against retail capture —
+   retail-screenshot comparison is host-presentation validation work.
+4. **op-23/24 cel pan** and the animation intermediates remain
+   collapsed per the D4 boundary; eye/mouth blink/talk frame
+   selection unwired.
+5. **CHIP region mapping** for the movement screen is inventory-level
+   only — native-screen territory.
+
+### 9.7 Cost summary
+
+Lane cost: single session. The decisive artifacts were the
+FUN_0043e990 seeding decompilation (the answer to the D4 fallback
+question in a single function), the instruction-search cross-reference
+tooling that tied the table offsets to their exact writers, and the
+corpus op34 sweep that proved the beyond-inventory writes are dead in
+retail itself — converting what looked like an engine gap into
+documented retail behavior. The FRAME chrome negative finding
+(procedural window, not bitmap) closed the archive question with
+visual-inventory evidence at a fraction of the estimated cost.

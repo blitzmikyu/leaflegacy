@@ -21,7 +21,8 @@
 use anyhow::Context;
 use clap::Parser;
 use leaflegacy_vm::{
-    Ar10ScriptProvider, DceAssets, DceScene, SptVm, SptVmConfig, SptVisualOp, census_dce_events,
+    Ar10ScriptProvider, DceAssets, DceScene, DceWindowChrome, SptVm, SptVmConfig, SptVisualOp,
+    census_dce_events,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -87,6 +88,14 @@ struct Args {
     capture_limit: u32,
     #[arg(long, default_value_t = 0)]
     choice_index: usize,
+    /// Seed the pose-variation table at the given calendar month
+    /// (FUN_0043e990 semantics); 0 disables seeding (legacy zeroed boot).
+    #[arg(long, default_value_t = 4)]
+    seed_month: u32,
+    /// Enable the native op-48 keywait interaction state (parks counted in
+    /// evidence; the run loop auto-confirms after one parked pump).
+    #[arg(long)]
+    native_keywait: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,18 +131,15 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> anyhow::Resul
 /// backing band across the lower frame with up to 3 rows of text, glyphs
 /// drawn proportionally — the documented proof-level approximation of the
 /// retail message-window chrome.
-fn draw_text_plate(frame: &mut [u8], width: u32, height: u32, font: &FontRef, lines: &[String]) -> u32 {
+fn draw_text_plate(frame: &mut [u8], width: u32, height: u32, font: &FontRef, lines: &[String], chrome: &DceWindowChrome, visible: bool) -> u32 {
     let scale = PxScale::from(20.0f32);
     let scaled = font.as_scaled(scale);
+    // Phase-D5: the procedural retail window chrome (dark translucent band,
+    // final-state of the +0x2a660 fade ramp) replaces the D4 flat 2/5
+    // darkening — same geometry, retail-modeled backing color and the
+    // border line.
+    chrome.apply(frame, width, height, visible);
     let plate_top = height.saturating_sub(112);
-    for y in plate_top..height {
-        for x in 0..width {
-            let i = (y as usize * width as usize + x as usize) * 4;
-            for c in 0..3 {
-                frame[i + c] = (frame[i + c] as u32 * 2 / 5) as u8;
-            }
-        }
-    }
     let mut glyphs = 0u32;
     let mut baseline = plate_top as f32 + 8.0 + scaled.ascent();
     let line_step = scaled.height() + 8.0;
@@ -299,6 +305,8 @@ fn main() -> anyhow::Result<()> {
     let config = SptVmConfig {
         max_instructions: args.max_instructions,
         choice_index: args.choice_index,
+        native_keywait: args.native_keywait,
+        seed_month: if args.seed_month == 0 { None } else { Some(args.seed_month) },
         ..SptVmConfig::default()
     };
     let mut vm = SptVm::new(provider, &args.boot_script, config)?;
@@ -382,9 +390,10 @@ fn main() -> anyhow::Result<()> {
         lines_cursor = window_end;
 
         let mut frame = scene.composite();
+        let chrome = DceWindowChrome::default();
         if let Some(font) = &font {
             if !plate_lines.is_empty() && scene.window_visible {
-                draw_text_plate(&mut frame, width, height, font, &plate_lines);
+                draw_text_plate(&mut frame, width, height, font, &plate_lines, &chrome, scene.window_visible);
             }
         }
         let frame_sha256 = sha256_hex(&frame);
@@ -438,6 +447,11 @@ fn main() -> anyhow::Result<()> {
             "detail": report.detail,
             "instructions": report.instructions,
             "text_lines": report.text_lines,
+        },
+        "interaction": {
+            "native_keywait": args.native_keywait,
+            "keywait_parks": report.keywait_parks,
+            "pose_variation_seed": report.pose_variation_seed,
         },
         "visual_ops": {
             "total": op_count,

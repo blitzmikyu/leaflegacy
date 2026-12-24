@@ -22,7 +22,7 @@ pub use comic99sim::{
 };
 pub use dcescene::{
     DCE_EVENT_STEMS, DCE_POSE_STEMS, DCE_SCREEN_HEIGHT, DCE_SCREEN_WIDTH, DceAssets, DceBustup,
-    DceLayer, DceScene, DceSceneEvent, census_dce_events, cz10_frame_position,
+    DceLayer, DceScene, DceSceneEvent, DceWindowChrome, census_dce_events, cz10_frame_position,
 };
 pub use evsvm::{
     EvsScanHit, EvsScanReport, EvsSimState, XorShift32, scan_evs,
@@ -43,6 +43,7 @@ pub use render::{
     RenderedMessage, SoftwareRenderReport, render_message_software, write_rendered_png,
 };
 pub use sptvm::{
-    Ar10ScriptProvider, SptBootReport, SptChoicePresentation, SptStubbedCall, SptTextLine,
-    SptVisualOp, SptVm, SptVmConfig, normalize_spt_lookup,
+    Ar10ScriptProvider, DCE_VARIATION_SEASON_TABLE, DCE_VARIATION_SLOT15_TABLE, SptBootReport,
+    SptChoicePresentation, SptStubbedCall, SptTextLine, SptVisualOp, SptVm, SptVmConfig,
+    normalize_spt_lookup, seed_pose_variations,
 };

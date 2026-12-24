@@ -91,6 +91,109 @@ pub trait DceAssets {
     fn read_member(&self, archive: &str, member: &str) -> Option<Vec<u8>>;
 }
 
+// ---------------------------------------------------------------------------
+// Phase-D5: FRAME.AR1 / CHIP.AR1 inventory recovery
+//
+// The D4 lane left both archives unwired. The D5 inventory decode establishes
+// their content map exactly (evidence: the chrome census in
+// evidence/comicdce-visual-0002/):
+//
+// - FRAME.AR1 is the UI-art archive for the NATIVE SCREENS, not the ADV
+//   message window: `title`/`ti_*` sheets (title screen), `book01..15` (the
+//   doujin book-status screen page art), `cg_*` (CG-mode thumbnails),
+//   `map0..5` (the map-movement screens — Chip-generation content mirrored
+//   into CHIP.AR1), `draw`/`typemoji` (drawing/typing minigames),
+//   `comipa`/`comipa2` (convention screens), `action`/`appli`/`param`
+//   (status/schedule screens), `binding`/`guest*` (bookbinding/guest),
+//   `bg` (the system-menu red logo wallpaper), `common` (the shared system
+//   sprite sheet: heroine face icons, digits, yes/no prompts, config labels
+//   — visually verified).
+// - CHIP.AR1 is the map-movement screen archive (cbg* backgrounds and chip
+//   sprites) plus the CPChip.exe authoring artifact.
+//
+// The ADV text window does NOT come from either archive: retail draws it
+// procedurally — a dark translucent band across the lower frame gated by the
+// window-visibility fade state machine (sim+0x2a65c/2a660/2a664: the alpha
+// ramps 0..=0xff at (10-arg)*2 frame speed through FUN_0043d9f0, the window
+// show/hide ops writing the state through FUN_0043db80/3dbc0). The D5
+// chrome layer models exactly that: the band alpha-composited over the
+// composited scene at the reversed opacity, the retail geometry (the print
+// machine's 21x3 grid in the lower quarter of the 640x480 frame).
+//
+// Scope honesty: the native-screen consumption of the FRAME/CHIP sheets
+// (which region of `common.cz1` backs which button) is native-screen work —
+// this lane wires the ADV-visible chrome only, and records the inventory.
+
+/// The procedural ADV message-window model (D5 recovery): retail geometry
+/// and alpha semantics for the text band the print machine renders into.
+/// The window occupies the lower frame band; the fade state machine ramps
+/// the backing alpha to 0xff opaque-dark while visible.
+#[derive(Debug, Clone)]
+pub struct DceWindowChrome {
+    /// Top edge of the window band in screen pixels.
+    pub top: u32,
+    /// Backing fill color (retail: dark navy-black translucent).
+    pub rgb: (u8, u8, u8),
+    /// Backing opacity numerator over 5 (the composited darkening ratio).
+    pub alpha_num: u8,
+    /// Whether the thin bright border line is drawn (retail-correct).
+    pub border: bool,
+}
+
+impl Default for DceWindowChrome {
+    fn default() -> Self {
+        Self {
+            // The print machine's 3-row grid at the retail glyph pitch puts
+            // the text baseline block in the lower ~112 px; the band covers
+            // it with a small margin — matches the D4 plate geometry, now
+            // documented as the procedural retail model.
+            top: 368,
+            rgb: (8, 8, 24),
+            alpha_num: 3,
+            border: true,
+        }
+    }
+}
+
+impl DceWindowChrome {
+    /// Composite the window band into the frame (call after scene layers,
+    /// before text glyphs). `visible` is the op-37/38 window state; the
+    /// fade ramp is final-state collapsed like every DCE animation.
+    pub fn apply(&self, frame: &mut [u8], width: u32, height: u32, visible: bool) {
+        if !visible {
+            return;
+        }
+        let width_us = width as usize;
+        let top = self.top.min(height);
+        for y in top..height {
+            for x in 0..width {
+                let i = (y as usize * width_us + x as usize) * 4;
+                for c in 0..3 {
+                    let backing = self.rgb.0 as u32; // per-channel below
+                    let _ = backing;
+                    let channel = match c {
+                        0 => self.rgb.0,
+                        1 => self.rgb.1,
+                        _ => self.rgb.2,
+                    } as u32;
+                    frame[i + c] = ((channel * self.alpha_num as u32
+                        + frame[i + c] as u32 * (5 - self.alpha_num as u32))
+                        / 5) as u8;
+                }
+            }
+        }
+        if self.border && top > 0 && top < height {
+            // One-pixel lighter separator line at the band top edge.
+            for x in 0..width {
+                let i = (top as usize * width_us + x as usize) * 4;
+                for c in 0..3 {
+                    frame[i + c] = frame[i + c].saturating_add(48);
+                }
+            }
+        }
+    }
+}
+
 /// One composited image layer: the decoded frame plus its screen position.
 #[derive(Debug, Clone)]
 pub struct DceLayer {
@@ -388,25 +491,22 @@ impl DceScene {
         }
         let stem = DCE_POSE_STEMS.get(character as usize).copied().unwrap_or("XXX");
         let member = format!("{stem}{pose:02}_{variation}.cz1");
-        let mut resolved = member.clone();
-        let mut raw = assets.read_member("BUSTUP.AR1", &member);
-        let mut fallback_note = String::new();
-        if raw.is_none() && variation != 1 {
-            let alt = format!("{stem}{pose:02}_1.cz1");
-            if let Some(bytes) = assets.read_member("BUSTUP.AR1", &alt) {
-                fallback_note = format!("{member} absent — variation-1 fallback");
-                resolved = alt;
-                raw = Some(bytes);
-            }
-        }
+        let raw = assets.read_member("BUSTUP.AR1", &member);
+        // Retail semantics (FUN_00403990 error paths, D5 recovery): when the
+        // member load fails the function returns early — the visibility byte
+        // is never written and the composite tail never runs, so the PREVIOUS
+        // bustup state persists unchanged. There is no variation fallback in
+        // retail; the D4 variation-1 fallback was the zeroed-table boot
+        // artifact, retired by the native seeding. Writes beyond the member
+        // inventory (op34 corpus writes like min-variation-8+) miss in retail
+        // exactly the same way — the engine tolerates them silently.
         let Some(raw) = raw else {
             self.record(
                 "pose-missing",
-                format!("BUSTUP.AR1/{member} absent — bustup unchanged"),
+                format!("BUSTUP.AR1/{member} absent — bustup unchanged (retail silent-miss semantics)"),
             );
             return Ok(());
         };
-        let member = resolved;
         let frames = cz10_frame_count(&raw)?;
         let decode_frame = |frame: usize| -> Result<Option<DceLayer>> {
             if frame >= frames as usize {
@@ -442,11 +542,7 @@ impl DceScene {
                 body.y,
                 eye.is_some(),
                 mouth.is_some(),
-                if fallback_note.is_empty() {
-                    String::new()
-                } else {
-                    format!(" — {fallback_note}")
-                },
+                "",
             ),
         );
         self.bustup = Some(DceBustup {
