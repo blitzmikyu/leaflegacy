@@ -1,0 +1,23 @@
+[package]
+name = "leaflegacy-present-android"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leaflegacy-runtime = { path = "../leaflegacy-runtime" }
+leaflegacy-vm = { path = "../leaflegacy-vm" }
+leaflegacy-present = { path = "../leaflegacy-present" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk = { version = "0.8", features = ["api-level-26", "audio"] }
+ndk-sys = { version = "0.5.0+25.2.9519653", features = ["audio"] }
+log = "0.4"
+android_logger = "0.15"

@@ -14,10 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  GODOT_4_5_1_MONO_LINUX_SHA256: b61697dd6921da76e3d2358ab592263dfaae398d0ac1229e82eab7e4a7c36cbf
-  GODOT_4_5_1_TEMPLATES_SHA256: c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e
-
 jobs:
   rust-tests:
     runs-on: ubuntu-latest
@@ -46,10 +42,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
-        with:
-          dotnet-version: '9.0.318'
-
       - uses: ./.github/actions/setup-android-build
         with:
           ndk_version: '28.1.13356709'
@@ -64,37 +56,31 @@ jobs:
         shell: bash
         run: cargo install cargo-ndk --locked
 
-      - name: Build leaflegacy Godot runtime artifact
+      - name: Build leaflegacy native presentation host artifact
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p leaf-tools/templates leaf-tools/templates-unzip
-          curl -fL --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_mono_linux_x86_64.zip \
-            -o leaf-tools/godot.zip
-          echo "$GODOT_4_5_1_MONO_LINUX_SHA256  leaf-tools/godot.zip" | sha256sum -c
-          unzip -q leaf-tools/godot.zip -d leaf-tools/godot
-          chmod +x leaf-tools/godot/Godot_v4.5.1-stable_mono_linux.x86_64
-          curl -fL --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_mono_export_templates.tpz \
-            -o leaf-tools/templates.tpz
-          echo "$GODOT_4_5_1_TEMPLATES_SHA256  leaf-tools/templates.tpz" | sha256sum -c
-          unzip -q leaf-tools/templates.tpz 'templates/android_*' 'templates/version.txt' -d leaf-tools/templates-unzip
-          cp leaf-tools/templates-unzip/templates/android_source.zip \
-            leaf-tools/templates-unzip/templates/android_debug.apk \
-            leaf-tools/templates-unzip/templates/android_release.apk \
-            leaf-tools/templates-unzip/templates/version.txt leaf-tools/templates/
           LEAFLEGACY_TREE="$GITHUB_WORKSPACE" \
           WORK_ROOT="$GITHUB_WORKSPACE/leaflegacy-build" \
           OUTPUT="$GITHUB_WORKSPACE/leaflegacy-dist" \
-          GODOT="$GITHUB_WORKSPACE/leaf-tools/godot/Godot_v4.5.1-stable_mono_linux.x86_64" \
-          DOTNET_ROOT=/usr/share/dotnet \
-          GODOT_TEMPLATES="$GITHUB_WORKSPACE/leaf-tools/templates" \
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.1.13356709" \
           LEAFLEGACY_MODE='${{ inputs.variant || 'debug' }}' \
             android/build_android.sh
           test -s leaflegacy-dist/kotohako-leaflegacy.aar
           (cd leaflegacy-dist && sha256sum --check leaflegacy-producer-SHA256SUMS)
+          # Eviction invariants: the artifact carries no Godot, mono, or pck payload.
+          python3 - <<'EOF'
+          import zipfile
+          with zipfile.ZipFile('leaflegacy-dist/kotohako-leaflegacy.aar') as zf:
+              names = zf.namelist()
+          for name in names:
+              assert 'mono' not in name.lower(), name
+              assert 'godot' not in name.lower(), name
+              assert not name.endswith('.pck'), name
+          assert 'jni/arm64-v8a/libleaflegacy_present_android.so' in names
+          assert 'jni/x86_64/libleaflegacy_present_android.so' in names
+          print('eviction invariants hold:', len(names), 'entries')
+          EOF
 
       - name: Stage artifact payload
         shell: bash
@@ -112,7 +98,7 @@ jobs:
             --variant '${{ inputs.variant || 'debug' }}' \
             --abis arm64-v8a,x86_64 \
             --upstream "leaflegacy|https://github.com/blitzmikyu/leaflegacy|${GITHUB_SHA}|MPL-2.0" \
-            --input-note 'godot=4.5.1 mono; editor_sha256=b61697dd6921da76e3d2358ab592263dfaae398d0ac1229e82eab7e4a7c36cbf; templates_sha256=c425633061bb49f4390bdcece2b9ce68b3b0be3c71095b40644d8f6f17b1146e' \
+            --input-note 'native presentation host: no godot/mono/pck payload since the 2026-12-24 eviction lane' \
             --input-note 'leaflegacy repo is its own upstream: input provenance is the repository pin above, matching the nscripter/ONScripter-Yuri consume shape'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

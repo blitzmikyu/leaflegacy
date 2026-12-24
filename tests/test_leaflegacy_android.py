@@ -134,10 +134,58 @@ class ArtifactShapeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             package_artifact.artifact_names('qa')
 
-    def test_empty_classes_jar_is_valid_zip(self):
-        data = package_artifact.empty_zip_bytes()
-        with zipfile.ZipFile(__import__('io').BytesIO(data)) as zf:
-            self.assertEqual(zf.namelist(), [])
+    def test_native_artifact_shape(self):
+        """The post-eviction AAR carries the native host library per ABI,
+        a real classes.jar, and no Godot/mono/pck payload."""
+        with tempfile.TemporaryDirectory() as td:
+            import struct as st
+            root = Path(td)
+
+            def fake_elf(path):
+                # Minimal ELF64 with one 16KiB-aligned PT_LOAD segment.
+                header = bytearray(64 + 56)
+                header[:5] = b'\x7fELF\x02'
+                st.pack_into('<H', header, 16, 2)  # ET_EXEC
+                st.pack_into('<H', header, 18, 0xB7)  # aarch64
+                st.pack_into('<Q', header, 32, 64)  # phoff
+                st.pack_into('<HH', header, 54, 56, 1)  # phentsize, phnum
+                st.pack_into('<IIQQQQQQ', header, 64, 1, 5, 0, 0, 0, 0x1000, 0x1000, 16384)
+                path.write_bytes(bytes(header) + b'\0' * 4096)
+
+            for abi in ['arm64-v8a', 'x86_64']:
+                libdir = root / 'libs' / abi
+                libdir.mkdir(parents=True)
+                fake_elf(libdir / 'libleaflegacy_present_android.so')
+            jar = root / 'classes.jar'
+            with zipfile.ZipFile(jar, 'w') as zf:
+                zf.writestr('com/xmoezzz/ethornell/LeaflegacyActivity.class', b'class')
+            outdir = root / 'out'
+            argv = [
+                '--native-libs', str(root / 'libs'),
+                '--classes-jar', str(jar),
+                '--output', str(outdir),
+                '--mode', 'debug',
+            ]
+            import sys as sysmod
+            old = sysmod.argv
+            sysmod.argv = ['package_artifact.py'] + argv
+            try:
+                package_artifact.main()
+            finally:
+                sysmod.argv = old
+            aar = outdir / 'kotohako-leaflegacy.aar'
+            self.assertTrue(aar.is_file())
+            with zipfile.ZipFile(aar) as zf:
+                names = zf.namelist()
+            self.assertIn('jni/arm64-v8a/libleaflegacy_present_android.so', names)
+            self.assertIn('jni/x86_64/libleaflegacy_present_android.so', names)
+            self.assertIn('classes.jar', names)
+            # Eviction invariants: nothing Godot, mono, or pck in the artifact.
+            for name in names:
+                self.assertNotIn('mono', name.lower())
+                self.assertNotIn('godot', name.lower())
+                self.assertFalse(name.endswith('.pck'))
+                self.assertNotIn('libleaflegacy_ffi', name)
 
 
 if __name__ == '__main__':

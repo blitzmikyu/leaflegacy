@@ -1,12 +1,15 @@
 # Owned presentation module — implementation state and the Android-path design
 
-Status: host-side core implemented and oracle-validated, 2026-12-24. This is
-the first module of the shared presentation architecture (kotohako
-`docs/presentation-module-design.md`, `docs/shared-module-architecture.md`),
-covering phases 1–3 of the design's migration order: host-headless backend,
-audio mixer, frame presenter core. The Android native activity (phase 4 in the
-design's numbering, the endgame) is designed here but not implemented — per the
-lane's honest sequencing, host-side green with evidence comes first.
+Status: host-side core implemented and oracle-validated, 2026-12-24; the
+Android native activity (phase 4, the endgame) is **implemented and
+host-validated** as of the same day — see `docs/eviction-cutover-0001.md`
+for the cutover lane record. This is the first module of the shared
+presentation architecture (kotohako `docs/presentation-module-design.md`,
+`docs/shared-module-architecture.md`), covering phases 1–4 of the design's
+migration order: host-headless backend, audio mixer, frame presenter core,
+and the Android native presentation host. Section 6 below is the design as
+paper-validated before implementation; the cutover doc records what the
+implementation actually looks like (it matches the design).
 
 ## 1. What exists — `crates/leaflegacy-present`
 
@@ -199,18 +202,14 @@ quirks on the emulator fleet and AAudio latency tuning, both bounded.
 | evidence harness reproducible capture-for-capture | **confirmed** with one correction: playback-consequence interleaving is not reproducible even by the reference host itself; the oracle discipline had to be refined to command-row ordinality (§3). The design's "capture-for-capture" phrasing was right for frames and needed sharpening for audio. |
 | scope 3,000–5,000 lines incl. Android | tracking: host core ~1,900 lines, Android glue estimated +800–1,200 — landing at the low end |
 
-## 8. What remains for the cutover lane (not this lane)
+## 8. What remains after the cutover lane
 
-1. Android native activity implementation + device validation replaying
-   the android-0001 boot evidence chain.
+1. Device validation replaying the android-0001 boot evidence chain —
+   the coordinator's build cycle; the validation matrix is in
+   `docs/eviction-cutover-0001.md` §5.
 2. Host-interactive lane (optional; development convenience — winit or
    minifb window + cpal output, both small consumers of the same traits).
-3. The APK cutover itself: drop the leaflegacy Godot AAR from packaging
-   once device validation passes. The −290 MB size payoff also requires
-   the WA2 nyanroid swap state (already landed per the dependency map)
-   — at cutover, `libgodot_android.so` (157.6 MB), the mono runtime
-   (~9.5 MB), and leaflegacy.pck (56.6 MB) all leave the APK.
-4. piaradish adoption: the Presenter/InputFrame/AudioMixer contracts are
+3. piaradish adoption: the Presenter/InputFrame/AudioMixer contracts are
    engine-agnostic by construction (member bytes arrive through a host
    closure, command rows are the drain-row schema); adoption validates
    the shared-architecture claim but is piaradish-lane work.

@@ -32,12 +32,22 @@ repo.
   validation harness.
 * `crates/leaflegacy-core` — the shared error/result shim the engine
   crates consume.
-* `host/godot` — the reference host shell (C#, Godot 4.5 mono):
-  interactive presentation, audio sink, gamepad input. Consumes the
-  engine exclusively through the FFI boundary.
+* `crates/leaflegacy-present` — the owned presentation module: frame
+  presenter core (fit/stretch/center scaling), the drain-row audio mixer
+  (lewton vorbis/wav decode, intro/loop chaining, linear fades), the
+  semantic input model, and the host-headless evidence driver.
+* `crates/leaflegacy-present-android` — the native Android presentation
+  host: interactive host core (session + mixer + modal input
+  choreography), gamepad translation, and the JNI/ANativeWindow/AAudio
+  glue the launcher activity drives. This is the Godot-eviction lane.
+* `host/godot` — the retired reference host shell (C#, Godot 4.5 mono),
+  kept as the executable specification of the presentation semantics the
+  native host replicates. No longer built or shipped.
 * `android` — the Android packaging lane producing
-  `kotohako-leaflegacy.aar`: cargo-ndk cross-build of the FFI crate plus
-  the Godot mono export repackaged as an Android library.
+  `kotohako-leaflegacy.aar`: cargo-ndk cross-build of the native host
+  crate plus the activity classes, repackaged as an Android library.
+  Since the 2026-12-24 eviction lane the artifact carries no Godot
+  runtime, no mono, and no project pack.
 * `tools` — python extraction/translation/pack tooling: archive
   extraction, escript lifting, translation workspace management, and the
   language-pack builder the overlay pipeline consumes.
