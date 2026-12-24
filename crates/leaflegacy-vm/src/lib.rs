@@ -1,5 +1,6 @@
 pub mod comic99scene;
 pub mod comic99sim;
+pub mod dcescene;
 pub mod evsvm;
 pub mod expression;
 pub mod headless;
@@ -18,6 +19,10 @@ pub use comic99scene::{
 pub use comic99sim::{
     COMIC99_COUNTER_THRESHOLDS, COMIC99_LOCATION_TABLE, COMIC99_MONEY_CAP, COMIC99_OBJECT_SLOTS,
     COMIC99_STAT_CAP, Comic99SimState, stat_clamp_dec, stat_clamp_inc,
+};
+pub use dcescene::{
+    DCE_EVENT_STEMS, DCE_POSE_STEMS, DCE_SCREEN_HEIGHT, DCE_SCREEN_WIDTH, DceAssets, DceBustup,
+    DceLayer, DceScene, DceSceneEvent, census_dce_events, cz10_frame_position,
 };
 pub use evsvm::{
     EvsScanHit, EvsScanReport, EvsSimState, XorShift32, scan_evs,
@@ -38,6 +43,6 @@ pub use render::{
     RenderedMessage, SoftwareRenderReport, render_message_software, write_rendered_png,
 };
 pub use sptvm::{
-    Ar10ScriptProvider, SptBootReport, SptChoicePresentation, SptStubbedCall, SptTextLine, SptVm,
-    SptVmConfig, normalize_spt_lookup,
+    Ar10ScriptProvider, SptBootReport, SptChoicePresentation, SptStubbedCall, SptTextLine,
+    SptVisualOp, SptVm, SptVmConfig, normalize_spt_lookup,
 };

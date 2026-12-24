@@ -144,6 +144,65 @@ pub struct SptChoicePresentation {
     pub selected: usize,
 }
 
+/// Phase-D4 visual operation stream — the contract between execution and
+/// the DCE compositor, mirroring the comic99 lane's EveVisualOp pattern.
+/// Retail opcode semantics are resolved at emission time (operand order
+/// normalized to the compositor's needs), so the compositor consumes these
+/// verbatim against the reversed display architecture documented in
+/// docs/leaflegacy-comicdce-support.md §8.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "op")]
+pub enum SptVisualOp {
+    /// op-19 SPT_BG: background select. Retail resolves `bg%03d.cz1` in
+    /// BG.AR1 (or `bg%03d_%d.cz1` time-of-day variants for ids 0x13..=0x15
+    /// against the calendar month byte); ids 0x34/0x35 are the solid-fill
+    /// special cases (black / white). `variant` carries the time-of-day
+    /// suffix when the variant family applies, else -1.
+    Background { bg: u32, variant: i32 },
+    /// op-20/21/22 SPT_BUSTUP family (FUN_00403390): the event-CG cel
+    /// `{stem}ev{scene:02}{suffix}.cz1` in EVENT.AR1. `character` is the
+    /// 0-based stem index after retail's -1 adjustment; `slot` is the
+    /// pose-variation table value at 0x28e40[character] used for the
+    /// suffix-letter lookup; `pan` is the op-22 vertical pan operand
+    /// (op-20/21 emit pan=0).
+    EventCel { character: u32, scene: u32, slot: u32, pan: i32 },
+    /// op-23 SPT_BUSTUP_PAN: start a pan of the event cel (FUN_004038f0) —
+    /// positional animation from a toward b, collapsed headless.
+    CelPan { from: i32, to: i32 },
+    /// op-24: pan speed write (FUN_00403950), collapsed headless.
+    CelPanSpeed { speed: i32 },
+    /// op-31/32/33 SPT_POSE family (FUN_00403990): the character bustup
+    /// `{stem}{pose:02}_{variation}.cz1` in BUSTUP.AR1, composited as the
+    /// multi-frame body+eye+mouth cel stack. `character` is the remapped
+    /// stem-table index (0x2b..0x39 -> -0x1b, >= 0x3a -> 0x14); `pose` is
+    /// the opcode's second operand (the %02d pose number); `variation` is
+    /// the pose-variation table value at emission (the %d suffix — the
+    /// op-34-written state, not an operand). op-32/33 differ from 31 only
+    /// in transition gating.
+    Pose { character: u32, pose: u32, variation: u32 },
+    /// op-34 SPT_POSE_VAR: write the pose-variation table slot.
+    PoseVariation { pose: u32, value: u32 },
+    /// op-37/38 SPT_WIN_TRANS: text-window show/hide transition.
+    WindowTransition { show: bool },
+    /// op-43/44 SPT_WIN_SPEED: parameterized window transition with speed.
+    WindowTransitionSpeed { show: bool, speed: u32 },
+    /// op-45/46 SPT_SHAKE: screen shake family — animation, recorded.
+    Shake { active: bool },
+    /// op-49/50 SPT_BRIGHTNESS: brightness/fade parameter.
+    Brightness { value: u32 },
+    /// op-25/27/28/30 text-window/message clear family.
+    MessageClear { opcode: u32 },
+    /// op-126 SPT_BUSTUP_RESET: bustup-state reset — hides the pose layer.
+    BustupReset,
+    /// op-53/54 music select/stop (evidence-level, no decode in this slice).
+    Music { track: i32 },
+    /// op-55/56 sound-effect playback/stop. SE members are Ogg in SE.AR1.
+    SoundEffect { effect: u32 },
+    SoundStop,
+    /// op-52 voice stop.
+    VoiceStop,
+}
+
 /// Records of sim/minigame native-screen invocations the ADV slice stubs.
 #[derive(Debug, Clone, Serialize)]
 pub struct SptStubbedCall {
@@ -169,6 +228,8 @@ pub struct SptBootReport {
     pub lines: Vec<SptTextLine>,
     pub choice_log: Vec<SptChoicePresentation>,
     pub stub_log: Vec<SptStubbedCall>,
+    /// Phase-D4 visual operation stream (the compositor contract).
+    pub visual_ops: Vec<SptVisualOp>,
     pub opcode_counts: BTreeMap<u32, u64>,
     pub unknown_opcodes: Vec<u32>,
     pub members_visited: Vec<String>,
@@ -284,6 +345,12 @@ pub struct SptVm {
     /// Retail menu-object choice result (op-11 compare input), 1-based.
     choice_result: i32,
     stub_log: Vec<SptStubbedCall>,
+    /// Phase-D4 visual operation stream.
+    visual_ops: Vec<SptVisualOp>,
+    /// The pose-variation table (retail param_1+0x28e40 dword array,
+    /// indexed by the remapped pose id). op-34 writes it; the pose/event-cel
+    /// name resolutions read it.
+    pose_variation: [u32; 24],
     opcode_counts: BTreeMap<u32, u64>,
     unknown_opcodes: Vec<u32>,
     members_visited: Vec<String>,
@@ -344,6 +411,8 @@ impl SptVm {
             pending_choice: None,
             choice_result: 0,
             stub_log: Vec::new(),
+            visual_ops: Vec::new(),
+            pose_variation: [0; 24],
             opcode_counts: BTreeMap::new(),
             unknown_opcodes: Vec::new(),
             members_visited: vec![member],
@@ -418,6 +487,12 @@ impl SptVm {
                 args: args.to_vec(),
                 note: note.to_string(),
             });
+        }
+    }
+
+    fn visual_op(&mut self, op: SptVisualOp) {
+        if self.visual_ops.len() < self.config.evidence_line_cap {
+            self.visual_ops.push(op);
         }
     }
 
@@ -692,14 +767,44 @@ impl SptVm {
                 advance = 2;
             }
             19 => {
-                // op19(bg): background select. Retail loads bg%03d.cz1 with
-                // time-of-day variants; headless records the selection.
-                self.current_bg = arg!(1) as i32;
+                // op19(bg): background select. Retail resolves bg%03d.cz1 in
+                // BG.AR1, or bg%03d_%d.cz1 for ids 0x13..=0x15 with the
+                // variant selected by the calendar month byte (0x18b3c):
+                // month 0xa/0xb -> variant 1, month 0xc or <4 -> variant 2,
+                // other months fall back to the plain name when the variant
+                // resolution differs. The headless slice boots with zeroed
+                // sim state (month 0 -> variant 2) — the variant operand is
+                // emitted for the compositor to resolve with fallback.
+                let bg = arg!(1);
+                let variant = if (0x13..=0x15).contains(&bg) {
+                    // zeroed-sim month byte 0 -> the <4 branch -> variant 2
+                    2
+                } else {
+                    -1
+                };
+                self.current_bg = bg as i32;
+                self.visual_op(SptVisualOp::Background { bg, variant });
                 advance = 2;
             }
             20 | 21 | 22 => {
-                // bustup display family (FUN_00403390): positional bustup
-                // with transition params. Visual state recorded only.
+                // Event-CG cel family (FUN_00403390): the name is built as
+                // `{stem}ev{scene:02}{suffix}.cz1` in EVENT.AR1 where the
+                // stem comes from the reverse-order character table indexed
+                // by operand0 (1-based, -1 at the call), and the suffix
+                // `_N` string is selected through the in-memory pointer
+                // table by operand2. op-21 adds operand3 as the initial
+                // vertical pan position; op-20/22 use pan 0. Operand order
+                // corpus-validated: op20(2,7,4) -> minev07_4.cz1 class.
+                let character = arg!(1);
+                let scene = arg!(2);
+                let slot = arg!(3);
+                let pan = if opcode == 21 { arg!(4) as i32 } else { 0 };
+                self.visual_op(SptVisualOp::EventCel {
+                    character,
+                    scene,
+                    slot,
+                    pan,
+                });
                 advance = match opcode {
                     20 => 4,
                     21 => 5,
@@ -707,14 +812,22 @@ impl SptVm {
                 };
             }
             23 => {
+                // op23(from, to): event-cel pan animation (FUN_004038f0).
+                self.visual_op(SptVisualOp::CelPan {
+                    from: arg!(1) as i32,
+                    to: arg!(2) as i32,
+                });
                 advance = 3;
             }
             24 => {
+                self.visual_op(SptVisualOp::CelPanSpeed {
+                    speed: arg!(1) as i32,
+                });
                 advance = 2;
             }
             25 | 27 | 28 | 30 => {
-                // Text-window/message clear family: no window state in the
-                // headless slice beyond line emission.
+                // Text-window/message clear family.
+                self.visual_op(SptVisualOp::MessageClear { opcode });
                 advance = 1;
             }
             26 | 29 => {
@@ -761,10 +874,62 @@ impl SptVm {
                 advance = after_string + 4 - self.pc;
             }
             31 | 32 | 33 => {
-                // Bustup pose/expression select family.
+                // Pose/bustup select family (FUN_00403990): loads
+                // `{stem}{pose:02}_{variation}.cz1` from BUSTUP.AR1 where
+                // operand0 is the CHARACTER index into the pose stem table
+                // (with the binary-proven remap 0x2b..0x39 -> -0x1b,
+                // >= 0x3a -> 0x14), operand1 is the pose number (%02d),
+                // and the variation suffix (%d) is the pose-variation
+                // table value at 0x28e40[character] — NOT an operand.
+                // Evidence chain: the wsprintf argument order at
+                // 0x403aa3-0x403ac5 (stem pointer, param_2, param_3 where
+                // param_3 = uVar24 = the table read), plus corpus
+                // validation — op31(6,2) resolves asa02_* (present) not
+                // asa06_* (absent), op34(1,3)+op31(1,2) sequences resolve
+                // miz02_3 exactly. Stem table recovered in the D4 lane:
+                // 1=miz 2=min 3=yu 4=eim 5=aya 6=asa 7=rei 8=chi 9=iku
+                // 10=kuh 11=ban 12=suz 13=mak 14=ota 15=sub 16=onn
+                // 17=onb 18=onc 19=ona 20=ter.
+                let mut character = arg!(1);
+                if character < 0x3a {
+                    if character > 0x2a {
+                        character -= 0x1b;
+                    }
+                } else {
+                    character = 0x14;
+                }
+                let pose = arg!(2);
+                let variation = self
+                    .pose_variation
+                    .get(character as usize)
+                    .copied()
+                    .unwrap_or(0);
+                self.visual_op(SptVisualOp::Pose {
+                    character,
+                    pose,
+                    variation,
+                });
                 advance = 3;
             }
             34 => {
+                // op34(character, value): write the pose-variation table
+                // slot feeding the pose-op variation suffix. Character
+                // ids >= 0x3a write the 0x28e90 default slot instead
+                // (binary-proven); the same remap as the pose op applies.
+                let mut character = arg!(1);
+                let value = arg!(2);
+                if character < 0x3a {
+                    if character > 0x2a {
+                        character -= 0x1b;
+                    }
+                    if (character as usize) < self.pose_variation.len() {
+                        self.pose_variation[character as usize] = value;
+                    }
+                }
+                self.visual_op(SptVisualOp::PoseVariation {
+                    pose: character,
+                    value,
+                });
                 advance = 3;
             }
             35 => {
@@ -775,13 +940,29 @@ impl SptVm {
                 advance = 2;
             }
             37 | 38 | 39 | 40 => {
-                // window/show transition family (FUN_0043db80/3dbc0).
+                // window show/hide transition family (FUN_0043db80/3dbc0).
+                // 37/39 show, 38/40 hide; the exact pair differ in fade
+                // length, collapsed headless.
+                self.visual_op(SptVisualOp::WindowTransition {
+                    show: opcode == 37 || opcode == 39,
+                });
                 advance = 1;
             }
             43 | 44 => {
+                // parameterized window transition: speed = (10 - arg) * 2
+                // frames clamped, binary-proven. 43 shows, 44 hides.
+                self.visual_op(SptVisualOp::WindowTransitionSpeed {
+                    show: opcode == 43,
+                    speed: arg!(1),
+                });
                 advance = 2;
             }
             45 | 46 => {
+                // screen shake family (FUN_00404220): 45 shake-off,
+                // 46 shake-on — animation state, recorded.
+                self.visual_op(SptVisualOp::Shake {
+                    active: opcode == 46,
+                });
                 advance = 1;
             }
             47 => {
@@ -795,6 +976,8 @@ impl SptVm {
                 advance = 1;
             }
             49 | 50 => {
+                // op49/50 brightness/fade parameter (FUN_004042c0 family).
+                self.visual_op(SptVisualOp::Brightness { value: arg!(1) });
                 advance = 2;
             }
             51 => {
@@ -806,23 +989,30 @@ impl SptVm {
             52 => {
                 // Voice stop.
                 self.voice_group = -1;
+                self.visual_op(SptVisualOp::VoiceStop);
                 advance = 1;
             }
             53 => {
                 // op53(n): music/BGM select (FUN_0043f120 track family).
                 self.current_bgm = arg!(1) as i32;
+                self.visual_op(SptVisualOp::Music {
+                    track: self.current_bgm,
+                });
                 advance = 2;
             }
             54 => {
                 self.current_bgm = -1;
+                self.visual_op(SptVisualOp::Music { track: -1 });
                 advance = 1;
             }
             55 => {
-                // op55(n): sound effect playback.
+                // op55(n): sound effect playback (SE%02d in SE.AR1, Ogg).
+                self.visual_op(SptVisualOp::SoundEffect { effect: arg!(1) });
                 advance = 2;
             }
             56 => {
                 // sound effect stop (caseD_38 shared).
+                self.visual_op(SptVisualOp::SoundStop);
                 advance = 1;
             }
             57 | 58 => {
@@ -1061,6 +1251,8 @@ impl SptVm {
                 advance = 2;
             }
             126 => {
+                // bustup-state reset form: hides the pose layer.
+                self.visual_op(SptVisualOp::BustupReset);
                 advance = 2;
             }
             127 => {
@@ -1176,6 +1368,7 @@ impl SptVm {
             lines: self.lines,
             choice_log: self.choice_log,
             stub_log: self.stub_log,
+            visual_ops: self.visual_ops,
             opcode_counts: self.opcode_counts,
             unknown_opcodes: self.unknown_opcodes,
             members_visited: self.members_visited,

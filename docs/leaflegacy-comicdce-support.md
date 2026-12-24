@@ -498,3 +498,158 @@ the TBL question; the boundary elimination closed the execution proof.
 are D4 visual/audio (formats already decoded) and D5 native screens —
 engineering against validated semantics, not research. The ADV-profile
 fallback remains standing as a product floor regardless.
+
+## 8. Phase D4: the visual slice (2026-12-24)
+
+The display composition layer reversed from the same COMIPART.EX_
+decompile program, implemented in the leaflegacy crates, and proven by
+headless host execution rendering real scene frames — the C5-standard
+evidence chain: composited PNG captures + sha256 frame hashes + the
+structured visual-op/scene-event streams.
+
+### 8.1 The reversed display architecture
+
+- **Screen model**: 640x480 RGBA. Composition is painter-ordered through
+  two blit families: FUN_004348f0 (opaque blit, background/base layer)
+  and FUN_00434ac0 (the MMX alpha-blended source-over blit, used for
+  everything with an alpha channel). Retail double-buffers the scene
+  object and crossfades; the headless slice composites final state.
+- **cz10 frame positions**: each 16-byte frame-table entry carries the
+  screen-space position packed in the +4 u32 as two u16s (low = x,
+  high = y) — empirically validated across BUSTUP.AR1 (body cels
+  bottom-center, eye/mouth cels inside the face bounding box in every
+  sampled member).
+- **op-19 background** (FUN_004030a0): resolves `bg%03d.cz1` in BG.AR1.
+  Ids 0x13..=0x15 use the time-of-day variant `bg%03d_%d.cz1` selected by
+  the calendar month byte at 0x18b3c (0xa/0xb → variant 1, 0xc or <4 →
+  variant 2 — disassembly-proven at 0x4030d4-0x4030f8); zeroed-sim
+  headless boots take the variant-2 path with fallback to the plain name.
+  Ids 0x34/0x35 are solid-fill specials (black / 0xffffff white —
+  FUN_00432f80 fill argument).
+- **op-20/21/22 event cel** (FUN_00403390): resolves
+  `{stem}ev{scene:02}{suffix}.cz1` in EVENT.AR1. The stem table is NOT
+  the pose table — recovered from the retail stack-copy instruction
+  layout: indexed by operand0 − 1 as [miz, min, yu, eim, aya, asa, rei,
+  chi, iku, kuh, ban, suz, AAA, ota, sub, onn, onb, onc, ona]. The
+  suffix is the identity resolution: empty for operand2 = 0, `_{N}` for
+  N ≥ 2 (the in-memory copy table reconstructs `_2`..`_19` at their
+  own indices — byte-copy analysis in the lane tools). **Event cels are
+  full-screen opaque 640x480 images** (alpha census: 100% opaque in
+  every sampled member) — they replace the background layer entirely
+  while active, matching the shared frame-buffer object model in the
+  retail tail blits. op-21's 4th operand / op-23 pan state scrolls the
+  cel vertically (draw at −pan); collapsed headless.
+- **op-31/32/33 pose bustup** (FUN_00403990): resolves
+  `{stem}{pose:02}_{variation}.cz1` in BUSTUP.AR1 where **operand0 is
+  the character index** (remapped 0x2b..0x39 → −0x1b, ≥ 0x3a → 0x14),
+  **operand1 is the pose number**, and the variation suffix is the
+  op-34-written pose-variation table value at 0x28e40[character] — NOT
+  an operand. Evidence chain: the wsprintf argument order at
+  0x403aa3-0x403ac5 (stem pointer, param_2, table-derived param_3) plus
+  corpus validation — op31(6,2) resolves `asa02_*` (present) not
+  `asa06_*` (absent); op34(1,3)+op31(1,2) sequences resolve `miz02_3`
+  exactly. The pose stem table recovered from the copy layout: [XXX,
+  miz, min, yu, eim, aya, asa, rei, chi, iku, kuh, ban, suz, mak, ota,
+  sub, onn, onb, onc, ona, ter]. Character 0 hides the bustup.
+- **The five-frame bustup layout**: every BUSTUP.AR1 member carries
+  exactly 5 frames — f0 body, f1/f2 eye-animation cels, f3/f4
+  mouth-animation cels, each at absolute screen positions baked into the
+  frame table. The resting composition is body + f1 (eye-open) + f3
+  (mouth-closed); the f2/f4 alternates are the blink/talk animation
+  frames — the documented approximation boundary.
+- **Window/text machinery**: op-37/38/43/44 drive window show/hide fades
+  (FUN_0043db80/3dbc0, speed-parameterized in 43/44 as (10−arg)×2
+  frames); the plate renderer tracks visibility. op-45/46 screen shake,
+  op-49/50 brightness — final-state modeled, animation intermediates
+  collapsed.
+- **Member-resolution fallbacks** (record-vs-implement): when the exact
+  pose member is absent the compositor retries variation 1 (the resting
+  expression) and records the substitution; zeroed-table boots otherwise
+  miss every first pose since members are 1-indexed and the table boots
+  to 0. Retail's native boot plausibly seeds the variation table — the
+  honest open question documented in §8.4.
+
+### 8.2 What renders (the proof)
+
+`leaflegacy-comicdce-visual` boots heroine/scene scripts through the
+sptvm executor, replays the emitted SptVisualOp stream through the
+DceScene compositor against the real AR1 archive set, draws the text
+plate (the DCE markup dialect stripped — `r` line breaks, `%f` name
+substitutions), and captures PNG frames + hash evidence.
+
+Evidence in `evidence/comicdce-visual-0001/`: per-boot capture sets with
+the visual-op census, scene-event stream, and frame sha256 chain.
+Reference frames visual-verified at the C5 standard:
+
+- **mz_c0101** (first convention day): bg008 convention-hall background
+  with Mizuki's pose-variation sequence — miz04/miz01/miz06 bodies
+  compositing with correct alpha-masked edges and baked positions, the
+  eye/mouth cel stacks aligned on the face (visual verification: the
+  sports-outfit variation is the correct member for the script's
+  op-sequence, text plate rendering clean Japanese dialogue).
+- **as_d1002**: outdoor festival bg013 with the kuh character bustup
+  (green-haired male — stem-table index 10 resolution correct), the
+  asaev04 event-CG sequence cycling slots 0/1/2 as full-screen opaque
+  replacements, then returning to background+bustup composition.
+- **mi_z0001**: the ending-card sequence — bg053 solid-white fill with
+  the banev02 "Thank you for playing" card and the minev25 tutorial
+  text-card series compositing as full-screen event cels.
+- **EVaya001_1/EVmin018/su_c0001** and the corpus spread: background +
+  text-plate scenes rendering with correct plate geometry.
+
+### 8.3 Regression gates
+
+- Runtime lib tests 115/115; vm suite 44/44 (including the new dcescene
+  unit tests: frame-position decode, background load/composite,
+  pose-hide, event-cel/pose name resolution against the corrected
+  semantics); formats 33/33. Workspace test totals unchanged from the
+  D3 baseline — the lane is purely additive.
+- comicdce-probe execution boots reproduce exactly (visual_ops is an
+  additive report field; outcomes/instruction counts unchanged).
+- The pre-existing leaflegacy-ffi unsafe-block warnings are the
+  documented parallel-lane artifact, zero contact with this change set.
+
+### 8.4 Honest residuals (D4 follow-ups)
+
+1. **The pose-variation table boot state**: zeroed headless boots produce
+   variation 0, which no member carries — the variation-1 fallback
+   renders the resting expression. Retail's native sim boot plausibly
+   seeds the table to nonzero values; the exact seeding is D5-lane
+   native-boot data. Corpus-dominant paths that write op34 before the
+   first pose resolve exactly regardless.
+2. **op34 operand-order assumption**: treated as (character, value)
+   mirroring the pose op. Corpus tuples like (2,10) would resolve
+   min-variation-10 members that don't exist — either those loads miss
+   in retail too (bustup silently hidden), the value indexes a deeper
+   indirection, or the operand roles are inverted for some ranges.
+   Flagged for the D5 behavioral lane; the variation-1 fallback keeps
+   frames renderable meanwhile.
+3. **Animation intermediates**: slide/pan/fade/shake/blink/talk
+   animations collapse to final state — correct for frame proof, not a
+   frame-timing recreation. The eye/mouth animation frame selection
+   (f2/f4 alternates) is unwired.
+4. **Text plate geometry**: the proof plate is a proportional-font band
+   approximation. Retail's exact message-window chrome (FRAME.AR1 window
+   art + the 21×3 fixed grid + typewriter cadence) is presentation-layer
+   fidelity not yet implemented; the markup strip is proof-level (the
+   `%` substitutions render as ○ placeholders).
+5. **op-23/24 cel pan**: positional state tracked but the composite
+   offset application is only partially verified — the pan family has 11
+   corpus uses total.
+6. **Voice/music/SE linkage** remains emission-level evidence (member
+   stems per line) — Ogg decode/mixing is host presentation work outside
+   the headless visual proof.
+7. **CHIP.AR1/FRAME.AR1** inventories are decoded-capable but unwired —
+   chip backgrounds (the map-movement screen) and window chrome are
+   native-screen territory (D5).
+
+### 8.5 Cost summary
+
+Lane cost: single session (~3.5 agent-hours). The decisive artifacts
+were the disassembly-level copy-layout recoveries (the two stem tables
+differ between the pose and event-cel loaders — invisible in the
+decompilation's wsprintf abstraction, recovered by register-tracking the
+prologue instruction streams) and the corpus cross-validation that
+caught the operand-role inversion (pose-number vs variation) before it
+fossilized. The cz10 frame-position packing was empirically validated
+rather than decompiled — the strongest evidence layer at lowest cost.

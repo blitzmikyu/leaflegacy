@@ -19,7 +19,7 @@ pub use ar10::{
     parse_ar10_index,
 };
 pub use bmp::{LeafBmpImage, decode_leaf_bjr, decode_leaf_bmp, decrypt_leaf_bjr};
-pub use cz10::{Cz10Image, cz10_frame_count, decode_cz10};
+pub use cz10::{CZ10_MAGIC, Cz10Image, cz10_frame_count, decode_cz10};
 pub use escript::{ESCRIPT_NAMES, ESCRIPT_SIGNATURES, escript_name, escript_signature};
 pub use escript_kusari::{ESCRIPT_KUSARI_NAMES, ESCRIPT_KUSARI_SIGNATURES};
 pub use eve::{
