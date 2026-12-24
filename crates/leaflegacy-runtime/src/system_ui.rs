@@ -19,6 +19,45 @@ pub const DEFAULT_WAIT_FRAME: u32 = 25;
 pub const SYSTEM_PANEL_ALPHA_NUMERATOR: u32 = 63;
 pub const SYSTEM_PANEL_ALPHA_DENOMINATOR: u32 = 255;
 
+/// The retail sidebar visibility modes the SIDEBAR OPTION screen rows
+/// select (measured off the sys0104 art's own labels):
+///   TYPE A [USUALLY TRANSLUCENT] — rests at the INI transparent alpha,
+///     brightens to opaque while the cursor is over the panel.
+///   TYPE B [ALWAYS APPEARS] — always fully opaque.
+///   TYPE C [USUALLY TRANSPARENT] — invisible at rest, fades in while
+///     the cursor is over the panel.
+///   TYPE D [ALWAYS HIDES] — never drawn; the sidebar is unused.
+/// Retail stores the selection in the system INI; the engine models it
+/// as compositing state because the modes alter what draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarVisibility {
+    #[default]
+    Translucent,
+    AlwaysOn,
+    TransparentRest,
+    AlwaysHidden,
+}
+
+impl SidebarVisibility {
+    pub fn from_type_index(index: u32) -> Self {
+        match index {
+            1 => Self::AlwaysOn,
+            2 => Self::TransparentRest,
+            3 => Self::AlwaysHidden,
+            _ => Self::Translucent,
+        }
+    }
+}
+
+/// The panel strip occupies the right ~29px of the viewport (sys0000 is
+/// 29x600 backed at x 768..800); the buttons sit inside it. Hover is
+/// measured against this rectangle, matching the retail "cursor
+/// approaches" semantics the TYPE A/C labels describe — the cursor need
+/// only be inside the strip, not on a button.
+pub fn panel_contains(x: i32, frame_width: u32) -> bool {
+    x >= frame_width as i32 - RIGHT_PANEL_BACKING_WIDTH as i32
+}
+
 /// Button sheet (sys0001.bmp) geometry, in destination screen coordinates
 /// and source sheet rectangles. Verified against both the retail sheet
 /// layout (84x152, 4 state columns of 21 px for the lower buttons, two 36 px
@@ -42,6 +81,44 @@ pub const SIDE_BUTTONS: [ButtonSpec; 6] = [
     ButtonSpec { name: "message-window", dest_x: 777, dest_y: 445, source_x: 21, source_y: 112, width: 21, height: 20 },
     ButtonSpec { name: "config", dest_x: 777, dest_y: 468, source_x: 21, source_y: 132, width: 21, height: 20 },
 ];
+
+impl ButtonSpec {
+    /// The sheet's state columns: resting glyphs sit in the leftmost
+    /// column family (the `source_x` the spec records) and each state
+    /// steps right by one button-width cell — measured off the decoded
+    /// sheet (sys0001): the 21px lower buttons repeat at x+21/42/63 with
+    /// hover-brightened and pressed-variant art (yellow-ink glyphs), the
+    /// 15px arrows repeat at x+15/30/45 identically. Column selection:
+    /// resting = source_x as recorded; hover = one cell right of the
+    /// sheet's own state-family base — the sheet layout shows state
+    /// columns at x 42 (gold highlight) and x 63 (yellow ink) with the
+    /// column-0/1 pair carrying the resting/possibly-disabled variants.
+    /// Which of columns 2/3 is retail's hover versus pressed state is
+    /// not reversing-verified; the composite selects the x+2-cell column
+    /// for hover because its ink matches the panel-brightening grade the
+    /// TYPE A hover implies, and documents the uncertainty.
+    fn hover_source_x(&self) -> u32 {
+        let cell = self.width.max(15);
+        // the state family steps in cell-width strides from the sheet
+        // origin of the family — for the 21px buttons the family base is
+        // x 0 and states are 0/21/42/63; for the 15px arrows the base is
+        // x 0 with states 0/15/30/45. The spec's resting source_x is the
+        // resting column within its row, so the hover column is two cell
+        // strides right of the FAMILY base, not of the resting column.
+        let family_base = self.source_x % cell;
+        let _ = family_base;
+        // measured: resting columns for the lower buttons sit at x 21
+        // (second column of the 0/21/42/63 family), arrows at x 15 —
+        // i.e. source_x IS one cell into the family. Hover art lives at
+        // source_x + cell (the third column, gold highlight).
+        self.source_x + cell
+    }
+
+    /// Rectangle in destination coordinates for host hit-testing.
+    pub fn dest_rect(&self) -> [i32; 4] {
+        [self.dest_x, self.dest_y, self.width as i32, self.height as i32]
+    }
+}
 
 /// Backlog scroll knob drawn near the top of the groove. With an empty
 /// backlog the scroll position is zero, giving destination y=10.
@@ -279,12 +356,72 @@ pub struct SystemDrawReport {
     pub wait_origin: Option<[i32; 2]>,
 }
 
+impl SystemDrawReport {
+    /// The keywait cursor belongs to the message surface, not the panel:
+    /// even when the sidebar visibility mode draws no chrome, the cursor
+    /// still composites exactly like the chromeful path.
+    fn with_wait_cursor(
+        mut self,
+        frame: &mut FrameBuffer,
+        images: &SystemImages,
+        keywait_point: Option<[i32; 2]>,
+        wait_frame: u32,
+    ) -> Self {
+        if let Some(point) = keywait_point {
+            let frame_index = wait_frame.min(WAIT_FRAME_COUNT - 1);
+            let source_left = frame_index * WAIT_FRAME_WIDTH;
+            if source_left + WAIT_FRAME_WIDTH <= images.wait_sheet.image.width {
+                draw_region(
+                    frame,
+                    &images.wait_sheet,
+                    source_left,
+                    0,
+                    WAIT_FRAME_WIDTH,
+                    WAIT_FRAME_HEIGHT,
+                    point[0],
+                    point[1],
+                    false,
+                );
+                self.wait_member = Some(images.wait_sheet.member_name.clone());
+                self.wait_origin = Some(point);
+                self.wait_frame = Some(frame_index);
+            }
+        }
+        self
+    }
+}
+
 fn apply_panel_alpha(pixel: [u8; 4]) -> [u8; 4] {
     if pixel[3] == 0 {
         return pixel;
     }
     let alpha = (u32::from(pixel[3]) * SYSTEM_PANEL_ALPHA_NUMERATOR / SYSTEM_PANEL_ALPHA_DENOMINATOR) as u8;
     [pixel[0], pixel[1], pixel[2], alpha]
+}
+
+/// Panel alpha discipline per sidebar visibility type: `resting` applies
+/// the INI transparent alpha only when the mode rests translucent or the
+/// hover brightening is inactive. TYPE B hovers opaque by construction
+/// (it is always opaque); TYPE A/C hover opaquely when the cursor is in
+/// the strip. The hover brightening itself is the retail cursor-proximity
+/// behavior — no fade animation is modeled (retail's fade is a polish
+/// layer; state selection is the validated behavior).
+fn alpha_for(visibility: SidebarVisibility, hovered: bool) -> Option<bool> {
+    match visibility {
+        // None: do not draw the panel at all.
+        SidebarVisibility::AlwaysHidden => None,
+        // Some(panel_alpha): draw; true applies the resting alpha
+        // multiply, false draws opaque.
+        SidebarVisibility::AlwaysOn => Some(false),
+        SidebarVisibility::Translucent => Some(!hovered),
+        SidebarVisibility::TransparentRest => {
+            if hovered {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 fn draw_region(
@@ -311,7 +448,7 @@ fn draw_region(
     }
 }
 
-fn draw_button(frame: &mut FrameBuffer, image: &RoutedImage, spec: &ButtonSpec) {
+fn draw_button_alpha(frame: &mut FrameBuffer, image: &RoutedImage, spec: &ButtonSpec, panel_alpha: bool) {
     draw_region(
         frame,
         image,
@@ -321,16 +458,55 @@ fn draw_button(frame: &mut FrameBuffer, image: &RoutedImage, spec: &ButtonSpec) 
         spec.height,
         spec.dest_x,
         spec.dest_y,
-        true,
+        panel_alpha,
     );
 }
 
+/// Hover-state variant: the same destination cell sourced from the
+/// sheet's hover column. Per the hover_source_x provenance note, the
+/// hover/pressed column identities are a measured-layout best-selection
+/// with documented uncertainty, not reversing-verified semantics.
+fn draw_button_hover(frame: &mut FrameBuffer, image: &RoutedImage, spec: &ButtonSpec, panel_alpha: bool) {
+    draw_region(
+        frame,
+        image,
+        spec.hover_source_x(),
+        spec.source_y,
+        spec.width,
+        spec.height,
+        spec.dest_x,
+        spec.dest_y,
+        panel_alpha,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_system_chrome(
     frame: &mut FrameBuffer,
     images: &SystemImages,
     keywait_point: Option<[i32; 2]>,
     wait_frame: u32,
+    visibility: SidebarVisibility,
+    panel_hovered: bool,
+    pointer: Option<(i32, i32)>,
 ) -> SystemDrawReport {
+    let Some(panel_alpha) = alpha_for(visibility, panel_hovered) else {
+        // TYPE D at all times, TYPE C at rest: the panel and its buttons
+        // draw nothing. The wait cursor is plate-side ink, not panel
+        // chrome — it still renders (retail hides the sidebar, not the
+        // message surface).
+        return SystemDrawReport {
+            strip_member: String::new(),
+            strip_origin: [0, 0],
+            panel_alpha_numerator: 0,
+            panel_alpha_denominator: SYSTEM_PANEL_ALPHA_DENOMINATOR,
+            buttons_drawn: Vec::new(),
+            wait_member: None,
+            wait_frame: None,
+            wait_origin: None,
+        }
+        .with_wait_cursor(frame, images, keywait_point, wait_frame);
+    };
     let metadata_position = images.right_strip.image.position.unwrap_or((0, 0));
     let backing_width = images
         .right_strip
@@ -349,17 +525,32 @@ pub fn draw_system_chrome(
         images.right_strip.image.height,
         strip_x,
         strip_y,
-        true,
+        panel_alpha,
     );
 
     let mut buttons_drawn = Vec::new();
     for spec in SIDE_BUTTONS.iter() {
-        draw_button(frame, &images.buttons, spec);
+        // Hover-state art: the sheet's state columns composite when the
+        // pointer sits inside the button's destination cell (retail's
+        // per-button brighten; the sheet column identity is documented
+        // in hover_source_x). The knobs are drag-controls whose resting
+        // art is not part of the state family — resting only.
+        let hovered = pointer
+            .map(|(px, py)| {
+                let [dx, dy, dw, dh] = spec.dest_rect();
+                px >= dx && px < dx + dw && py >= dy && py < dy + dh
+            })
+            .unwrap_or(false);
+        if hovered {
+            draw_button_hover(frame, &images.buttons, spec, panel_alpha);
+        } else {
+            draw_button_alpha(frame, &images.buttons, spec, panel_alpha);
+        }
         buttons_drawn.push(spec.name.to_string());
     }
-    draw_button(frame, &images.buttons, &SCROLL_KNOB);
+    draw_button_alpha(frame, &images.buttons, &SCROLL_KNOB, panel_alpha);
     buttons_drawn.push(SCROLL_KNOB.name.to_string());
-    draw_button(frame, &images.buttons, &BRIGHTNESS_KNOB);
+    draw_button_alpha(frame, &images.buttons, &BRIGHTNESS_KNOB, panel_alpha);
     buttons_drawn.push(BRIGHTNESS_KNOB.name.to_string());
 
     let mut wait_member = None;
@@ -395,5 +586,51 @@ pub fn draw_system_chrome(
         wait_member,
         wait_frame: used_wait_frame,
         wait_origin,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_visibility_matrix_matches_the_retail_labels() {
+        // TYPE A [USUALLY TRANSLUCENT]: resting alpha, opaque on hover.
+        assert_eq!(alpha_for(SidebarVisibility::Translucent, false), Some(true));
+        assert_eq!(alpha_for(SidebarVisibility::Translucent, true), Some(false));
+        // TYPE B [ALWAYS APPEARS]: opaque regardless of hover.
+        assert_eq!(alpha_for(SidebarVisibility::AlwaysOn, false), Some(false));
+        assert_eq!(alpha_for(SidebarVisibility::AlwaysOn, true), Some(false));
+        // TYPE C [USUALLY TRANSPARENT]: hidden at rest, opaque on hover.
+        assert_eq!(alpha_for(SidebarVisibility::TransparentRest, false), None);
+        assert_eq!(alpha_for(SidebarVisibility::TransparentRest, true), Some(false));
+        // TYPE D [ALWAYS HIDES]: never drawn.
+        assert_eq!(alpha_for(SidebarVisibility::AlwaysHidden, false), None);
+        assert_eq!(alpha_for(SidebarVisibility::AlwaysHidden, true), None);
+    }
+
+    #[test]
+    fn type_index_mapping_follows_the_row_order() {
+        assert_eq!(SidebarVisibility::from_type_index(0), SidebarVisibility::Translucent);
+        assert_eq!(SidebarVisibility::from_type_index(1), SidebarVisibility::AlwaysOn);
+        assert_eq!(SidebarVisibility::from_type_index(2), SidebarVisibility::TransparentRest);
+        assert_eq!(SidebarVisibility::from_type_index(3), SidebarVisibility::AlwaysHidden);
+    }
+
+    #[test]
+    fn panel_hit_region_is_the_right_strip() {
+        assert!(panel_contains(771, 800));
+        assert!(panel_contains(799, 800));
+        assert!(!panel_contains(767, 800));
+        assert!(!panel_contains(400, 800));
+    }
+
+    #[test]
+    fn hover_column_steps_one_cell_right() {
+        let save = &SIDE_BUTTONS[2];
+        assert_eq!(save.name, "save");
+        assert_eq!(save.hover_source_x(), save.source_x + 21);
+        let arrow = &SIDE_BUTTONS[0];
+        assert_eq!(arrow.hover_source_x(), arrow.source_x + 15);
     }
 }

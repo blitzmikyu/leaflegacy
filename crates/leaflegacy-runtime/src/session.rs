@@ -1104,7 +1104,12 @@ pub struct LeafSession {
     /// scene changes are rare, so this cache carries the interactive budget.
     cached_scene_viewport: Option<(u64, FrameBuffer)>,
     /// Cached final frame with reports, keyed by (scene, window, ui) revisions.
-    cached_final: Option<((u64, u64, u64), FrameBuffer, WindowDrawReport, SystemDrawReport)>,
+    cached_final: Option<(
+        (u64, u64, u64, u32, Option<(i32, i32)>),
+        FrameBuffer,
+        WindowDrawReport,
+        SystemDrawReport,
+    )>,
     /// Already-read scenario bitfield (GPL ScenarioFlag in-memory slice).
     scenario_flags: ScenarioReadFlags,
     /// GPL sysInf.bReadSkip: the already-read skip mode toggle. Toggled on
@@ -1179,6 +1184,12 @@ pub struct LeafSession {
     /// message window until the next click. Modeled as a visibility
     /// latch the composite honors.
     text_hidden: bool,
+    /// The host-reported pointer position in engine-viewport coordinates
+    /// (updated every frame the host produces one). Feeds the sidebar
+    /// visibility hover behavior — retail's TYPE A/C cursor-proximity
+    /// brightening. None when the platform has no pointer or it is
+    /// outside the viewport.
+    pointer_position: Option<(i32, i32)>,
 }
 
 /// GPL saveMessage: the slot preview is the current message's first text,
@@ -1399,7 +1410,18 @@ impl LeafSession {
                 crate::system_menu::SystemMenuImages::load(&mut probe)
             },
             text_hidden: false,
+            pointer_position: None,
         })
+    }
+
+    /// Host pointer feed: the engine-viewport pointer position for this
+    /// frame, or None when the pointer left the viewport. The interactive
+    /// host calls this before `pump_frame` every frame the platform
+    /// produces pointer state — the sidebar hover behavior is the only
+    /// consumer outside the modal input paths (which receive their own
+    /// pointer through their input structs).
+    pub fn set_pointer_position(&mut self, position: Option<(i32, i32)>) {
+        self.pointer_position = position;
     }
 
     /// Host skip-input feed. `ctrl_skip` is the held state of the ctrl
@@ -2902,10 +2924,24 @@ impl LeafSession {
             false
         };
         let animated = transition_active || fades_active || noise_active;
+        // The sidebar hover/visibility state affects compositing without
+        // touching any revision counter — the pointer moves freely every
+        // frame. The cache key therefore carries the composite-relevant
+        // sidebar state explicitly: the visibility type plus whether the
+        // pointer currently hovers the panel strip. The exact pointer
+        // position only matters through hover hit-testing, which this
+        // pair captures fully (button-level hover included — a pointer
+        // inside the strip is the panel hover, and the per-button cells
+        // subdivide it, so button hover needs the position after all
+        // when the panel composites: including it wholesale is simplest
+        // and correct, at the cost of re-compositing on pointer motion —
+        // exactly what an interactive host expects anyway).
         let key = (
             self.scene_revision,
             self.window.visual_revision,
             self.ui_revision,
+            self.system_menu.sidebar_type,
+            if self.system_menu.is_open() { None } else { self.pointer_position },
         );
         if !animated {
             if let Some((cached_key, frame, message, system)) = &self.cached_final {
@@ -2989,11 +3025,25 @@ impl LeafSession {
             }
             report
         };
+        // Retail sidebar visibility types (the SIDEBAR OPTION selection):
+        // hover brightening keys off the host-reported pointer position,
+        // and the type selection controls whether the panel rests
+        // translucent, opaque, transparent, or hidden entirely.
+        let sidebar_visibility = crate::system_ui::SidebarVisibility::from_type_index(
+            self.system_menu.sidebar_type,
+        );
+        let panel_hovered = self
+            .pointer_position
+            .map(|(px, _py)| crate::system_ui::panel_contains(px, frame.width))
+            .unwrap_or(false);
         let system_report = draw_system_chrome(
             &mut frame,
             &self.system_images,
             message_report.keywait_point,
             self.wait_frame,
+            sidebar_visibility,
+            panel_hovered,
+            self.pointer_position,
         );
         // GPL backlog_mode render: the display replaces the game view with
         // the dimmed snapshot plus scrollback text — drawn over everything
@@ -3022,6 +3072,8 @@ impl LeafSession {
                 &cells,
                 &self.font_data,
                 self.retail_font.as_deref(),
+                self.ruby_font.as_deref(),
+                self.overlay_mode,
                 &self.widths,
             )?;
         }

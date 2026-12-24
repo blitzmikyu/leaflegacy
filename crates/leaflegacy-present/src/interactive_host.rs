@@ -192,11 +192,22 @@ impl InteractiveHost {
         }
 
         let mut click = false;
+        // Pointer feed: the engine's sidebar hover behavior (retail
+        // TYPE A/C cursor-proximity brightening) tracks the viewport
+        // pointer every frame, in and out of modal states alike.
+        self.session.set_pointer_position(
+            input.pointer.map(|p| (p.x.round() as i32, p.y.round() as i32)),
+        );
         // System-menu choreography: the engine is the modal authority,
         // mirroring the backlog discipline exactly. The menu open edge
         // (retail right-click, or pad Start) opens the root screen or
         // unwinds one level when already open — retail's right-click-
         // cancel semantics.
+        // Modal state at frame start — the consumption discipline keys
+        // on this, never on the post-input state, so a click closing a
+        // modal this frame stays consumed for the whole frame.
+        let menu_was_open = self.session.system_menu_open();
+        let backlog_was_open = self.session.backlog_open();
         let menu_edge = input.menu_edge || pad.menu_edge;
         if menu_edge {
             if self.session.system_menu_open() {
@@ -256,7 +267,15 @@ impl InteractiveHost {
         let choice_active = self.session.choice_presented();
         if choice_active {
             self.handle_choice_input(accept_edge, input, up_edge, down_edge);
-        } else if !self.session.backlog_open() && !self.session.system_menu_open() {
+        } else if !backlog_was_open && !menu_was_open {
+            // The menu-open test keys on the state at frame START
+            // (menu_was_open), not the post-input state: a click that
+            // closes the menu this frame — EXIT MENU, or TEXT OFF — is
+            // modal input for its whole frame and must not fall through
+            // as a text advance. The leak was measured in the
+            // increment-2 desktop drive: TEXT OFF's closing click both
+            // latched text_hidden and instantly unhid/advanced it,
+            // defeating the latch entirely.
             click = accept_edge || input.pointer.map(|p| p.click_edge).unwrap_or(false);
         }
 

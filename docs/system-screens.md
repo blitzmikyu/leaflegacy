@@ -1,10 +1,13 @@
 # Native system screens — architecture and implementation state
 
 Status: architecture surveyed + first implementation lane (Routes-generation
-save/load/system-menu) **implemented and interactively validated 2026-12-24**.
-This document is the design the implementation lanes follow: what the native
-screens ARE per generation, the engine-vs-host split, and what transfers
-across generations. Section 7 records the validation evidence.
+save/load/system-menu) implemented and interactively validated 2026-12-24;
+**increment 2 (font14 UI text, overwrite-confirm validation, TEXT OFF
+behavioral completion, sidebar-type panel behavior, hover-highlight art,
+Kusari art survey) implemented and validated the same day**. This document
+is the design the implementation lanes follow: what the native screens ARE
+per generation, the engine-vs-host split, and what transfers across
+generations. Sections 7/8 record the validation evidence.
 
 ## 1. The user-facing gap
 
@@ -241,6 +244,208 @@ inventory reversal, implementation, three validation iterations (two
 timing-artifact false starts — the montage-is-choreography finding cost
 one iteration, the capture-fold scripting artifact another), and the
 oracle regression. Zero API spend; game data read-only throughout.
+
+## 8. Increment 2 — the scoped residuals closed (2026-12-24)
+
+Evidence in `evidence/system-screens-0002/` (gitignored local). Six items
+in the §6 priority order; five closed outright, one surveyed with the
+transfer boundary measured.
+
+### 8.1 font14 UI-text plumbing — closed
+
+The menu draw surface now takes the session's decoded font14 `RetailFont`
+(the same surface ruby annotations already consumed) and shapes UI text
+through the retail bitmap glyphs: slot numbers, message previews, save
+dates, the page indicator. The hybrid discipline mirrors the plate exactly
+one size down — CP932-shaped characters draw the 14px bitmap fill+outline
+with retail advances; characters outside the font (overlay-lane Unicode)
+fall through to the fallback TTF at the size-14 metrics. Pen measurement
+switches to the same hybrid oracle (`hybrid_ui_advance`), closing the
+measure/paint lockstep gap the first increment documented. Visual payoff:
+the Japanese preview text renders in retail glyphs rather than DejaVuSans
+boxes — the size-14 bitmap font covers the full CP932 corpus.
+
+### 8.2 Overwrite-confirm independent validation — closed
+
+The increment-2 drive pre-seeds the save directory with an occupied slot
+and exercises the sys0136 path end-to-end: save grid → click occupied
+slot → overwrite-confirm strip composites → NO cancels back to the grid
+without writing → re-click → YES overwrites. The cancel-vs-confirm
+asymmetry is the behavioral content (the load-confirm increment-1 drive
+only exercised YES). Validated twice over: the headless engine-level
+probe (`leaflegacy-menu-probe`, evidence `menu-probe/`) asserts the
+confirm kind/slot, the no-write semantics of NO, and the refreshed
+timestamp after YES; the desktop scripted drive captures the same path
+through the full host input stack (`i2-04/05/06/07`).
+
+### 8.2b Increment-1 geometry defects the probe caught
+
+Validating the residuals surfaced two real defects in increment 1's
+measured constants, both fixed with probe-capture-verified geometry:
+
+1. **SIDEBAR_ROWS were doubly wrong** — wrong row positions AND written
+   as corner pairs `[x1, y1, x2, y2]` where the hit-test reads the
+   module-wide `[x, y, w, h]` convention, so the four rows overlapped
+   massively and any click in the upper rows selected the wrong type
+   (the probe caught TYPE D latching index 1). Re-measured off the
+   sys0104 art: rows at y 152/228/304/380, 75px tall, x 124 w 552.
+2. **The cell/pager text layout mismatched the art** — slot digits
+   overlapped the No. label, date ink overlapped the DATE strikethrough
+   label, and the pager walked `n/5` across the art's own pre-rendered
+   separator. Re-measured off the brightness structure: the number
+   centers in the wide box right of the No. black box (x+52), sentence/
+   date content right of their labels (x+100, rows +12/+44), the pager
+   right-aligns the page number left of the separator at x≈634 and the
+   count just right of it. PREV/NEXT hit rectangles corrected to the
+   measured button spans (x 452..556 / 660..760).
+
+A third defect is architectural and worth its own note: **the composite
+cache key did not carry pointer/sidebar state**, so TYPE C rest-vs-hover
+frames cached-identical even though the compositor would draw them
+differently — the first composite-frequency-adjacent bug found through
+behavioral validation rather than the oracle. The cache key now carries
+the sidebar type plus the composite-visible pointer position (none while
+any modal is open — the menu composites its own backdrop regardless),
+which re-composites on pointer motion exactly as an interactive host
+expects. The oracle is unaffected (no pointer in evidence drives) and
+re-verified exact-match after the change.
+
+A fourth defect is host-side and the most behaviorally significant:
+**the modal click-consumption test read post-input state**, so a click
+that closed the system menu — EXIT MENU or TEXT OFF — fell through as a
+text advance on the same frame. For TEXT OFF specifically the leak was
+fatal: the latch hid the window and the same click instantly unhid and
+advanced it, making the feature a no-op through the real host input
+path (the engine-level probe, which feeds menu input without the host
+reassembly, could not see it — the two validation layers are exactly
+complementary). The host now keys consumption on modal state at frame
+start. The desktop drive captures the correct behavior end-to-end:
+i2-13 fully clean gameplay, i2-14 restored after the deliberate unhide
+click.
+
+### 8.3 TEXT OFF behavioral completion — closed
+
+Dedicated capture drive: menu → TEXT OFF closes the menu and hides the
+message window (captures show clean gameplay with no plate — the sidebar
+chrome alone remaining, exactly the retail layering where text-off
+hides the window, not the system strip) → the next advance click
+un-hides (retail's momentary latch — the click is consumed as the
+restore, text does not advance behind the hidden window) → the window
+restores. Validated in both the headless probe (probe-13/14) and the
+desktop drive (i2-13/14).
+
+### 8.4 Sidebar-type panel behavior — implemented
+
+The sys0104 art is self-labeling (measured off the decoded bitmap — the
+rows carry their own semantics text):
+- TYPE A [USUALLY TRANSLUCENT]: rests at the INI transparent alpha (the
+  63/255 resting value), brightens to opaque while the cursor is over
+  the panel strip;
+- TYPE B [ALWAYS APPEARS]: always fully opaque;
+- TYPE C [USUALLY TRANSPARENT]: invisible at rest, fades in opaque while
+  the cursor is over the strip;
+- TYPE D [ALWAYS HIDES]: the sidebar never draws.
+
+Implementation: `SidebarVisibility` in system_ui.rs selects the panel
+alpha discipline per frame; the host feeds the engine pointer position
+every frame (`set_pointer_position` on the session, plumbed through
+InteractiveHost), and hover is measured against the panel strip
+rectangle (x ≥ width−29). The keywait cursor is plate-side ink and
+renders regardless of panel visibility — the sidebar types govern the
+panel chrome, not the message surface. The retail fade animation between
+states is unmodeled polish (state selection is the validated behavior);
+whether the retail panel hit-test is the strip rectangle or a wider
+proximity margin is not reversing-verified — the strip matches the
+"カーソルが近づくと" label closely enough for the visible behavior.
+
+### 8.5 Hover-highlight art states — implemented
+
+The sys0001 button sheet's state columns are measured distinct: the
+21px lower buttons repeat at x strides 0/21/42/63 and the 15px arrows
+at 0/15/30/45, with per-column ink variants (resting dark-blue,
+highlight gold, yellow-ink). Resting compositing already sourced column
+1 (the spec's recorded source_x); the hover composite now sources one
+cell right when the pointer sits inside the button's destination rect.
+Honest uncertainty documented in `hover_source_x`: which of columns 2/3
+is retail's hover versus pressed state is NOT reversing-verified — the
+composite selects the gold-highlight column for hover because its ink
+matches the panel-brightening grade TYPE A implies. The scroll and
+brightness knobs are drag controls outside the state family and stay
+resting-only. System-menu screen buttons (the sys010x backdrops) carry
+their highlight states inside the seasonal 1100-family variants or not
+at all — the menu screens' own hover art is a separate uninvestigated
+surface, honestly out of scope.
+
+### 8.6 Kusari art-inventory survey — completed, transfer boundary measured
+
+Survey evidence: `kusari-gparts-survey.json` (513 members enumerated
+from the retail GPARTS.PAK inside DISC1DAT.LAC) plus
+`kusari-system-parts-geometry.json` (dimensions/offsets/bpp of the
+system-screen family, decoded through the validated LAC/LZSS extractor).
+The answer to §6.3's open question: **yes, the LAC generation ships the
+same composited-screen idiom with per-part assets rather than Routes'
+monolithic pre-rendered screens.** The inventory:
+
+- `SAVEBG.LGF` / `LOADBG.LGF` — 800×600×32 fullscreen backdrops (the
+  save/load screens, separate art per mode exactly like sys0102/0103).
+- `SAVEPAGENOBTN1/2.LGF` — 400×280×32 slot-plate pairs (the grid cells,
+  two variants — occupied/empty or odd/even page-side, uninvestigated).
+- `SAVEPAGEBTN.LGF` 80×200, `SAVENEW.LGF` 40×44, `SAVEFONT.LGF` 200×76 —
+  pager buttons, the new-slot marker, and the slot-label digit/label
+  sheet.
+- `SAVECONFIRM.LGF` 532×160×24 — the confirm dialog strip (yes/no art
+  separate in `SAVEYESNO.LGF` 172×125).
+- `OPTIONBG.LGF` 800×600 + `OPTIONBASE.LGF` 686×554 + `OPTIONCHECK/
+  OPTIONMETER/OPTIONSCREEN` — the config screen is a real in-game menu
+  in this generation (text speed/sound/voice meters), a genuine
+  superset of Routes' sidebar-only config.
+- `MSGSAV/MSGLOAD/MSGCONFIG/MSGSKIP/MSGAUTOSKIP/MSGBACKLOG` 86×125-ish —
+  the msgBtn in-window system buttons (already evidenced in the
+  presentation lane as the dead-button chrome family).
+- `BACKLOGBASE.LGF` 800×600 — the backlog screen backdrop, same idiom.
+- `RETURNBTN.LGF` — shared return chrome.
+- `SYSTEMFONT.FNT`/`MAINFONT.FNT` — the generation's fixed-size bitmap
+  fonts (the undecoded format the presentation lane documents).
+
+Transfer assessment: the modal machine is generation-neutral as designed
+and the composite architecture is the same idiom, but the Kusari binding
+is per-part assembly rather than monolithic backdrops — the save grid is
+a plate-per-cell composite (SAVEPAGENOBTN pairs) over the fullscreen
+backdrop, where Routes pre-renders the whole grid into sys0102. Layout
+constants, hit rectangles, and the confirm-strip geometry are all
+per-generation measurement off these parts, and the config screen is a
+larger surface than Routes exposes. Implementation is a real lane
+(roughly the increment-1 effort), not a trivial transfer — the machine
+reuses, the art binding and geometry layer is new work. The generation
+also lacks the FNT.PAK fd0/fk0 font format entirely, so the font14
+plumbing does not transfer — Kusari UI text needs its own FNT decode
+(the documented MAINFONT/SYSTEMFONT format) or stays fallback-rendered.
+
+### Increment-2 residual notes
+
+- Seasonal palette variant selection (sys1100 family) remains open.
+- Keyboard navigation inside the grids remains unimplemented.
+- The sidebar save/load buttons remain dead pixels (hit-testing them
+  into the menu surface is interactive-polish follow-up; their hover
+  art now renders, which makes the gap visible — honest documentation
+  over silent omission).
+- sys0131 digit-sheet pager compositing: the pager renders through the
+  font14 surface after 8.1, which is glyph-faithful; the retail digit
+  sheet would be pixel-exact art. Cosmetic-grade residual.
+- Pressed-state column selection (columns 2/3 identity) and the retail
+  panel-proximity hit margin are the two documented measurement
+  uncertainties — neither is visible in normal play.
+- The font14 bitmap glyph ink at 14px renders with the retail outline
+  spread, which reads heavier than the art's pre-rendered label text at
+  small sizes — glyph-faithful (the same fill+outline discipline the
+  plate uses), cosmetic grade.
+- The retail fade animations on sidebar hover/type transitions are
+  unmodeled polish; state selection is the validated behavior.
+- Kusari implementation is a real follow-up lane, not a trivial
+  transfer: per-part composite binding (vs Routes' monolithic screens),
+  per-generation layout re-measurement, the larger config screen, and
+  the undecoded MAINFONT/SYSTEMFONT format. The modal machine reuses
+  generation-neutrally as designed.
 
 ## 6. What the next increments inherit
 

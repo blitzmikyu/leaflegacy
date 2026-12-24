@@ -54,15 +54,24 @@ pub const GRID_RIGHT: i32 = 753;
 pub const GRID_COL_SPLIT: i32 = 404;
 pub const GRID_ROW_TOPS: [i32; 5] = [98, 182, 264, 346, 428];
 pub const GRID_ROW_BOTTOMS: [i32; 5] = [180, 262, 344, 426, 504];
-/// Text inset inside a cell: the No. black box sits at the left
-/// (~x+4..x+47 of the cell), the SENTENCE/DATE content right of the
-/// pre-rendered labels. Measured off the 2x-zoomed cell art: the No.
-/// content centers in the black box; sentence/date text starts at
-/// x+112 and renders at the size-14 UI font metrics.
-pub const CELL_NO_X_OFFSET: i32 = 8;
-pub const CELL_TEXT_X_OFFSET: i32 = 112;
-pub const CELL_SENTENCE_Y_OFFSET: i32 = 10;
-pub const CELL_DATE_Y_OFFSET: i32 = 48;
+/// Text inset inside a cell, re-measured off the art in increment 2
+/// (evidence system-screens-0002 cell-art-zoom measurement): the No.
+/// label sits in a narrow black box at the cell left (~x+10..x+52),
+/// and the slot number content goes in the wide empty box immediately
+/// right of it (~x+66..x+235) — NOT inside the No. box as increment 1
+/// had it (the digits overlapped the label). The SENTENCE box starts
+/// at ~x+240 with its label in the top-left; the sentence content
+/// renders right of the label inside the same box top row. The DATE
+/// box is the cell's lower half with the content right of its label.
+/// Cell-internal y measured off the 82px-tall cell art: the sentence
+/// content baseline row at +10, the date content row at +44.
+pub const CELL_NO_X_OFFSET: i32 = 52;
+pub const CELL_NO_Y_OFFSET: i32 = 30;
+pub const CELL_TEXT_X_OFFSET: i32 = 100;
+pub const CELL_SENTENCE_Y_OFFSET: i32 = 12;
+pub const CELL_DATE_Y_OFFSET: i32 = 44;
+/// The text boxes end at the cell's inner right edge (~x+340 of 358);
+/// content clips inside the box.
 /// UI text renders at the retail size-14 system-font metrics — half the
 /// message font. The width oracle scales linearly off the size-28 base.
 pub const UI_FONT_SIZE: u32 = 14;
@@ -70,8 +79,15 @@ pub const UI_FONT_SIZE: u32 = 14;
 /// Title-row buttons measured off the 2x-zoomed sys0102 title strip:
 /// PREV x 497..622, the '/' indicator x 630..662, NEXT x 667..760,
 /// all at y 60..85; RETURN bottom-right.
-pub const PREV_RECT: [i32; 4] = [497, 60, 125, 26];
-pub const NEXT_RECT: [i32; 4] = [667, 60, 93, 26];
+/// Title-row geometry re-measured off the art brightness structure in
+/// increment 2 (evidence system-screens-0002 measurement notes): the
+/// PREV button spans x≈452..556, the black page-indicator box x≈556..656
+/// with the art's pre-rendered '/' separator at x≈634, and NEXT spans
+/// x≈660..760 — all at y≈62..84. The indicator content renders as
+/// page-number digits left of the separator and the page-count digit
+/// right of it, both inside the black box.
+pub const PREV_RECT: [i32; 4] = [452, 60, 104, 26];
+pub const NEXT_RECT: [i32; 4] = [660, 60, 100, 26];
 pub const RETURN_RECT: [i32; 4] = [650, 512, 100, 22];
 
 /// Root-menu buttons (sys0101 top strip, y 36..56; five buttons measured
@@ -86,14 +102,24 @@ pub const MENU_BUTTONS: [(&str, i32, i32); 5] = [
     ("exit-menu", 635, 785),
 ];
 
-/// Sidebar-option rows (sys0104): four TYPE rows measured off the art.
+/// Sidebar-option rows (sys0104): four TYPE rows measured off the art,
+/// in the module's [x, y, w, h] rectangle convention. Increment-1's
+/// constants were miscalibrated twice over — wrong row positions AND
+/// written as corner pairs where the hit-test reads width/height, so
+/// the rows overlapped massively and row selection mis-fired (the
+/// increment-2 probe caught TYPE D landing in row 1). The probe capture
+/// (evidence system-screens-0002 probe-07) shows the actual row boxes:
+/// TYPE A y≈152..226, B y≈228..302, C y≈304..378, D y≈380..454, rows
+/// spanning x≈124..676; RETURN at x≈570..672 y≈452..474. Functional
+/// rectangles inside the art's visual borders, matching the grid
+/// discipline.
 pub const SIDEBAR_ROWS: [[i32; 4]; 4] = [
-    [124, 150, 676, 220],
-    [124, 232, 676, 300],
-    [124, 304, 676, 372],
-    [124, 376, 676, 448],
+    [124, 152, 552, 75],
+    [124, 228, 552, 75],
+    [124, 304, 552, 75],
+    [124, 380, 552, 75],
 ];
-pub const SIDEBAR_RETURN_RECT: [i32; 4] = [560, 452, 110, 24];
+pub const SIDEBAR_RETURN_RECT: [i32; 4] = [568, 450, 106, 26];
 
 /// The confirmation dialog strip: sys0136 (overwrite-save) / sys0137
 /// (load) are 800x149, composited vertically centered at y=225; the
@@ -326,6 +352,7 @@ pub struct SystemMenuDrawReport {
 /// passes the game frame already composited for this frame; the menu
 /// dims it exactly like the backlog's GPL alpha-0.4 discipline, then
 /// draws the backdrop and the dynamic content.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_system_menu(
     frame: &mut FrameBuffer,
     state: &SystemMenuState,
@@ -333,6 +360,8 @@ pub fn draw_system_menu(
     cells: &[SlotCellContent],
     font_data: &[u8],
     retail_font: Option<&crate::text::RetailFont>,
+    ui_font: Option<&crate::text::RetailFont>,
+    overlay_mode: bool,
     widths: &crate::text::WidthOracle,
 ) -> Result<SystemMenuDrawReport> {
     let mut report = SystemMenuDrawReport {
@@ -368,46 +397,43 @@ pub fn draw_system_menu(
             .map_err(|error| leaflegacy_core::EthornellError::Parse(format!("font: {error}")))?;
         let scale = ab_glyph::PxScale::from(crate::text::TEXT_SCALE * UI_FONT_SIZE as f32 / 28.0);
         let scaled = font_impl.as_scaled(scale);
-        // Pen advance measured through the SAME fallback font the glyphs
-        // draw with — the width oracle's retail-first metrics mismatch
-        // the fallback glyph shapes (digits overlapped measurably in the
-        // first validation pass). The oracle remains the plate's
-        // authority; menu UI text is fallback-rendered by design (see
-        // draw_one_glyph's note), so it is fallback-measured.
+        // The oracle remains the plate's authority; menu UI text is
+        // hybrid-measured (retail font14 advances where the glyph is
+        // CP932-shaped, the fallback TTF otherwise) — mirroring the
+        // plate's own hybrid discipline exactly one font size down.
         let _ = widths;
-        let advance = |scaled: &ab_glyph::PxScaleFont<&ab_glyph::FontRef>, character: char| {
-            scaled.h_advance(scaled.glyph_id(character))
-        };
         for content in cells {
             let local = (content.slot - 1) % GRID_SLOTS_PER_PAGE;
             let [cx, cy, _, _] = SystemMenuState::cell_rect(local);
             let ink = [230, 230, 240];
-            // Slot number inside the No. black box, BELOW the art's
-            // pre-rendered "No." label (the label occupies the box's top
-            // ~20px; the digits center under it).
+            // Slot number in the wide box right of the No. black box
+            // (per the increment-2 re-measurement: vertically centered
+            // in the upper half of the cell).
             let number = format!("{:02}", content.slot);
             let mut pen_x = (cx + CELL_NO_X_OFFSET) as f32;
-            let number_y = (cy + 34) as f32;
+            let number_y = (cy + CELL_NO_Y_OFFSET) as f32;
             for character in number.chars() {
                 report.glyphs_drawn += draw_one_glyph(
-                    frame, &font_impl, &scaled, scale, retail_font, character, pen_x, number_y, ink,
+                    frame, &font_impl, &scaled, scale, ui_font, overlay_mode, character, pen_x, number_y, ink,
                 );
-                pen_x += advance(&scaled, character);
+                pen_x += hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
             }
             if let Some(preview) = &content.preview {
                 let mut pen_x = (cx + CELL_TEXT_X_OFFSET) as f32;
                 let y = (cy + CELL_SENTENCE_Y_OFFSET) as f32;
                 // The cell preview clips at the retail 30-byte surface;
-                // the width walk stops at the cell's right edge.
-                let right = (cx + CELL_TEXT_X_OFFSET + 230) as f32;
+                // the width walk stops at the text box's inner right
+                // edge (x+340 of the 358-wide cell).
+                let right = (cx + 340) as f32;
                 for character in preview.chars() {
-                    if pen_x + advance(&scaled, character) > right {
+                    let step = hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
+                    if pen_x + step > right {
                         break;
                     }
                     report.glyphs_drawn += draw_one_glyph(
-                        frame, &font_impl, &scaled, scale, retail_font, character, pen_x, y, ink,
+                        frame, &font_impl, &scaled, scale, ui_font, overlay_mode, character, pen_x, y, ink,
                     );
-                    pen_x += advance(&scaled, character);
+                    pen_x += step;
                 }
             }
             if let Some(date) = &content.date_text {
@@ -415,24 +441,38 @@ pub fn draw_system_menu(
                 let y = (cy + CELL_DATE_Y_OFFSET) as f32;
                 for character in date.chars() {
                     report.glyphs_drawn += draw_one_glyph(
-                        frame, &font_impl, &scaled, scale, retail_font, character, pen_x, y, ink,
+                        frame, &font_impl, &scaled, scale, ui_font, overlay_mode, character, pen_x, y, ink,
                     );
-                    pen_x += advance(&scaled, character);
+                    pen_x += hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
                 }
             }
             report.cells_drawn += 1;
         }
-        // Page indicator: page+1 / GRID_PAGE_COUNT in the black box
-        // between PREV and NEXT (measured x 630..662, content centered
-        // around the art's pre-rendered separator).
-        let label = format!("{}/{}", state.page + 1, GRID_PAGE_COUNT);
-        let mut pen_x = 632.0f32;
-        let y = 62.0f32;
-        for character in label.chars() {
+        // Page indicator in the black box between PREV and NEXT: the
+        // art pre-renders the '/' separator at x≈634; the current page
+        // digit(s) right-align just left of it and the page count sits
+        // just right (increment-2 re-measurement — increment 1 walked
+        // the whole "n/5" string across the separator, overprinting it).
+        let page_label = format!("{}", state.page + 1);
+        let count_label = format!("{GRID_PAGE_COUNT}");
+        let y = 63.0f32;
+        let mut width = 0.0f32;
+        for character in page_label.chars() {
+            width += hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
+        }
+        let mut pen_x = 630.0 - width;
+        for character in page_label.chars() {
             report.glyphs_drawn += draw_one_glyph(
-                frame, &font_impl, &scaled, scale, retail_font, character, pen_x, y, [230, 230, 240],
+                frame, &font_impl, &scaled, scale, ui_font, overlay_mode, character, pen_x, y, [230, 230, 240],
             );
-            pen_x += advance(&scaled, character);
+            pen_x += hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
+        }
+        let mut pen_x = 640.0f32;
+        for character in count_label.chars() {
+            report.glyphs_drawn += draw_one_glyph(
+                frame, &font_impl, &scaled, scale, ui_font, overlay_mode, character, pen_x, y, [230, 230, 240],
+            );
+            pen_x += hybrid_ui_advance(&scaled, character, ui_font, overlay_mode);
         }
     }
 
@@ -447,25 +487,48 @@ pub fn draw_system_menu(
     Ok(report)
 }
 
+/// Hybrid pen advance for menu UI text: the retail font14 advance when
+/// the glyph shapes through the bitmap font, the fallback TTF advance
+/// otherwise. The 14px bitmap advance happens to coincide with the
+/// size-14 scaled fallback advance for most ASCII (7px half / 14px wide)
+/// because TEXT_SCALE × 14/28 lands at 12px rasterization — but wide
+/// CJK glyphs diverge decisively, and this keeps measure and paint in
+/// lockstep either way.
+fn hybrid_ui_advance(
+    scaled: &ab_glyph::PxScaleFont<&ab_glyph::FontRef>,
+    character: char,
+    ui_font: Option<&crate::text::RetailFont>,
+    overlay_mode: bool,
+) -> f32 {
+    use ab_glyph::ScaleFont;
+    if let Some(glyph) = crate::text::shape_retail(ui_font, character, overlay_mode) {
+        glyph.advance
+    } else {
+        scaled.h_advance(scaled.glyph_id(character))
+    }
+}
+
 fn draw_one_glyph(
     frame: &mut FrameBuffer,
     font_impl: &ab_glyph::FontRef,
     scaled: &ab_glyph::PxScaleFont<&ab_glyph::FontRef>,
     scale: ab_glyph::PxScale,
-    retail_font: Option<&crate::text::RetailFont>,
+    ui_font: Option<&crate::text::RetailFont>,
+    overlay_mode: bool,
     character: char,
     pen_x: f32,
     y: f32,
     ink: [u8; 3],
 ) -> u32 {
     use ab_glyph::ScaleFont;
-    // The retail UI renders through the size-14 system bitmap font; this
-    // implementation's retail-font surface is the size-28 message font,
-    // so UI text deliberately uses the fallback TTF at the scaled size
-    // rather than oversized size-28 bitmap glyphs. The font14 UI-font
-    // lane is a documented follow-up (the ruby-font loader already
-    // decodes font14 — wiring it here is plumbing, not reversing).
-    let _ = retail_font;
+    // Retail UI text shapes through the size-14 system bitmap font
+    // (font14.fd0/fk0 — the same decoded surface ruby annotations use).
+    // Characters outside CP932 (overlay-lane Latin/Unicode text, where
+    // the overlay-mode ASCII carve-out applies exactly as on the plate)
+    // fall through to the fallback TTF at the size-14 metrics.
+    if let Some(retail_glyph) = crate::text::shape_retail(ui_font, character, overlay_mode) {
+        return crate::text::draw_retail_glyph_colored(frame, retail_glyph, pen_x, y, ink);
+    }
     let baseline = y + scaled.ascent() + 2.0;
     crate::text::draw_fallback_glyph_colored(
         font_impl, scaled, scale, frame, character, pen_x, baseline, ink,
