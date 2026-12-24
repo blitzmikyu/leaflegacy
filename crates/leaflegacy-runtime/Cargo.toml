@@ -1,0 +1,21 @@
+[package]
+name = "leaflegacy-runtime"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+leaflegacy-core = { path = "../leaflegacy-core" }
+leaflegacy-formats = { path = "../leaflegacy-formats" }
+leaflegacy-vm = { path = "../leaflegacy-vm" }
+serde.workspace = true
+serde_json.workspace = true
+byteorder.workspace = true
+encoding_rs.workspace = true
+ab_glyph.workspace = true
+image.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+sha2 = "0.11"

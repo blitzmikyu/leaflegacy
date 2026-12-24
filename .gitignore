@@ -1,0 +1,29 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+
+# local game data, extraction workspaces, and evidence must never be committed.
+workspace/
+games/
+game-sources/
+evidence/
+dist/
+*.pak
+*.PAK
+*.lac
+*.LAC
+*.kcap
+
+# build artifacts (regenerable)
+host/godot/libleaflegacy_ffi.so
+host/godot/.godot/
+host/godot/bin/
+host/godot/obj/
+android/__pycache__/
+tools/__pycache__/
+tests/__pycache__/

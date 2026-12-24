@@ -1,0 +1,17 @@
+[package]
+name = "leaflegacy-vm"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+leaflegacy-core = { path = "../leaflegacy-core" }
+leaflegacy-formats = { path = "../leaflegacy-formats" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+ab_glyph.workspace = true
+image.workspace = true
+zip = { version = "=3.0.0", default-features = false, features = ["deflate-flate2"] }
