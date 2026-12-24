@@ -187,6 +187,83 @@ class LeafLegacyPackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'byte-identical'):
                 self.build_fixture(root, with_images=False)
 
+    def test_builder_omits_ascii_identical_noop_rows(self):
+        # ASCII-only byte-identical rows (pure control tokens, ASCII-already
+        # system/debug text) are correct-as-identical overlay no-ops: the
+        # builder omits them from the payload and counts them in the stats.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.make_workspace(root)
+            work = root / 'games/routes/translation/work'
+            source_rows = lp.read_jsonl(work / 'source-ja.jsonl')
+            draft_rows = lp.read_jsonl(work / 'draft-en.jsonl')
+            engine_rows = lp.read_jsonl(work / 'engine-rows.jsonl')
+            # Turn the untranslated second row into a pure control-token row
+            # whose machine translation is correct-as-identical.
+            control_source = '{keywait}{br}'
+            source_rows[1]['source'] = control_source
+            engine_rows[1]['source'] = control_source
+            draft_rows.append({'id': source_rows[1]['id'], 'machine': control_source})
+            write_jsonl(work / 'source-ja.jsonl', source_rows)
+            write_jsonl(work / 'engine-rows.jsonl', engine_rows)
+            write_jsonl(work / 'draft-en.jsonl', draft_rows)
+            self.refresh_merged(work)
+            result = self.build_fixture(root, with_images=False)
+            self.assertTrue(result['validation_ok'], result)
+            self.assertEqual(result['rows'], 1)
+            self.assertEqual(result['omitted_identical_noop_rows'], 1)
+            self.assertEqual(result['omitted_untranslated_rows'], 0)
+            with zipfile.ZipFile(root / 'out.zip') as archive:
+                manifest = json.loads(archive.read('pack.json').decode('utf-8'))
+                text_lines = [json.loads(line) for line in archive.read('text/en.jsonl').decode('utf-8').splitlines()]
+            self.assertEqual(manifest['leaf_legacy']['omitted_identical_noop_rows'], 1)
+            row_ids = [row['id'] for row in text_lines[1:]]
+            self.assertNotIn(source_rows[1]['id'], row_ids)
+
+    def test_builder_omits_ascii_system_debug_identical_rows(self):
+        # ASCII-already system text: the correct translation of e.g. english
+        # debug console output is the text itself.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.make_workspace(root)
+            work = root / 'games/routes/translation/work'
+            source_rows = lp.read_jsonl(work / 'source-ja.jsonl')
+            draft_rows = lp.read_jsonl(work / 'draft-en.jsonl')
+            engine_rows = lp.read_jsonl(work / 'engine-rows.jsonl')
+            debug_source = '{tag:S10}>analyse abort{/tag}'
+            source_rows[1]['source'] = debug_source
+            engine_rows[1]['source'] = debug_source
+            draft_rows.append({'id': source_rows[1]['id'], 'machine': debug_source})
+            write_jsonl(work / 'source-ja.jsonl', source_rows)
+            write_jsonl(work / 'engine-rows.jsonl', engine_rows)
+            write_jsonl(work / 'draft-en.jsonl', draft_rows)
+            self.refresh_merged(work)
+            result = self.build_fixture(root, with_images=False)
+            self.assertTrue(result['validation_ok'], result)
+            self.assertEqual(result['omitted_identical_noop_rows'], 1)
+            self.assertEqual(result['rows'], 1)
+
+    def test_builder_still_rejects_nonascii_identical_echo(self):
+        # A byte-identical row whose source carries any non-ASCII content is a
+        # translation echo failure, even if the translatable payload is small.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.make_workspace(root)
+            work = root / 'games/routes/translation/work'
+            source_rows = lp.read_jsonl(work / 'source-ja.jsonl')
+            draft_rows = lp.read_jsonl(work / 'draft-en.jsonl')
+            engine_rows = lp.read_jsonl(work / 'engine-rows.jsonl')
+            jp_source = '{keywait}は'
+            source_rows[1]['source'] = jp_source
+            engine_rows[1]['source'] = jp_source
+            draft_rows.append({'id': source_rows[1]['id'], 'machine': jp_source})
+            write_jsonl(work / 'source-ja.jsonl', source_rows)
+            write_jsonl(work / 'engine-rows.jsonl', engine_rows)
+            write_jsonl(work / 'draft-en.jsonl', draft_rows)
+            self.refresh_merged(work)
+            with self.assertRaisesRegex(ValueError, 'echoes untranslated content'):
+                self.build_fixture(root, with_images=False)
+
     def test_builder_rejects_unknown_markup_token(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

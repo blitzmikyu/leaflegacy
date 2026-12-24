@@ -393,6 +393,7 @@ def build_overlay_rows(game: str, merged: list[dict], engine_by_id: dict[str, di
     errors = []
     warnings = []
     skipped = 0
+    identical_noop = 0
     status_counts: collections.Counter = collections.Counter()
     token_warning_count = 0
     seen_engine_keys = {}
@@ -420,7 +421,21 @@ def build_overlay_rows(game: str, merged: list[dict], engine_by_id: dict[str, di
         source_text = str(source_row.get('source', ''))
         source_hash = sha256_bytes(source_text.encode('utf-8'))
         if sha256_bytes(target.encode('utf-8')) == source_hash:
-            errors.append(f'{row_id}: target is byte-identical to normalized source; omit untranslated rows instead')
+            # Byte-identical rows are overlay no-ops by construction: the
+            # runtime substitutes target for source, and identical bytes
+            # change nothing.  Rows whose entire normalized source is ASCII
+            # are correct-as-identical by definition — pure control-token
+            # rows ({keywait}{br}) carry no translatable text at all, and
+            # ASCII-already rows are system/debug text in English to begin
+            # with (progress scaffolding, developer console output).  These
+            # are omitted from the pack payload rather than carried as dead
+            # weight.  A byte-identical row containing any non-ASCII content
+            # is a translation echo failure — the machine draft reproduced
+            # Japanese text untranslated — and remains a hard error.
+            if all(ord(ch) < 128 for ch in source_text):
+                identical_noop += 1
+                continue
+            errors.append(f'{row_id}: target is byte-identical to non-ASCII normalized source; the translation echoes untranslated content')
             continue
         token_errors = validate_markup_tokens(target, row_id)
         errors.extend(token_errors)
@@ -466,6 +481,7 @@ def build_overlay_rows(game: str, merged: list[dict], engine_by_id: dict[str, di
         'workspace_rows': len(merged),
         'translated_rows': len(rows),
         'omitted_untranslated_rows': skipped,
+        'omitted_identical_noop_rows': identical_noop,
         'status_counts': dict(status_counts),
         'markup_warning_rows': token_warning_count,
         'warnings': warnings,
@@ -735,6 +751,7 @@ def build_pack(game: str, repo_root: Path, output: Path | None = None,
                 'workspace_rows': stats['workspace_rows'],
                 'translated_rows': stats['translated_rows'],
                 'omitted_untranslated_rows': stats['omitted_untranslated_rows'],
+                'omitted_identical_noop_rows': stats['omitted_identical_noop_rows'],
                 'machine_draft_rows': stats['status_counts'].get('machine-draft', 0),
                 'professional_rows': stats['status_counts'].get('professional', 0),
                 'markup_warning_rows': stats['markup_warning_rows'],
@@ -755,6 +772,7 @@ def build_pack(game: str, repo_root: Path, output: Path | None = None,
         'sha256': sha256_file(output),
         'rows': len(rows),
         'omitted_untranslated_rows': stats['omitted_untranslated_rows'],
+        'omitted_identical_noop_rows': stats['omitted_identical_noop_rows'],
         'warnings': stats['warnings'][:100],
         'warning_count': len(stats['warnings']),
         'validation_ok': validation['ok'],
