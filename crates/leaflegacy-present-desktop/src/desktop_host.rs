@@ -38,6 +38,10 @@ pub struct DesktopConfig {
     pub font: Vec<u8>,
     pub save_dir: Option<PathBuf>,
     pub msg_wait: u32,
+    /// Validated kotohako leaf-legacy zip language pack mounted at
+    /// session open — the translation-overlay pass-through the desktop
+    /// launcher consumes. None runs original script text.
+    pub pack: Option<PathBuf>,
     pub scale_mode: ScaleMode,
     /// Initial window size in physical pixels.
     pub window_w: u32,
@@ -87,6 +91,7 @@ impl Default for DesktopConfig {
             font: Vec::new(),
             save_dir: None,
             msg_wait: 2,
+            pack: None,
             scale_mode: ScaleMode::Fit,
             window_w: 800,
             window_h: 600,
@@ -561,6 +566,7 @@ pub fn run_desktop(config: DesktopConfig) -> Result<String, String> {
         font: config.font.clone(),
         save_dir: config.save_dir.clone(),
         msg_wait: config.msg_wait,
+        pack: config.pack.clone(),
     };
     let host = InteractiveHost::open(&interactive_config)
         .map_err(|error| format!("session open failed: {error}"))?;

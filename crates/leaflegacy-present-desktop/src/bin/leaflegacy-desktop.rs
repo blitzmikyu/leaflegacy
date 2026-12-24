@@ -26,6 +26,10 @@ struct Args {
     /// Host-writable save directory passed to the session.
     #[arg(long)]
     save_dir: Option<PathBuf>,
+    /// Validated kotohako leaf-legacy zip language pack mounted at
+    /// session open — the translation-overlay pass-through.
+    #[arg(long)]
+    pack: Option<PathBuf>,
     /// Retail msg_wait config 0..3.
     #[arg(long, default_value_t = 2)]
     msg_wait: u32,
@@ -102,6 +106,7 @@ fn main() {
         sdt_pak: args.sdt_pak,
         font,
         save_dir: args.save_dir,
+        pack: args.pack,
         msg_wait: args.msg_wait,
         scale_mode,
         window_w: args.window_w,

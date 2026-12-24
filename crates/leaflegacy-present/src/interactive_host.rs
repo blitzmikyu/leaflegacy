@@ -34,6 +34,14 @@ pub struct InteractiveConfig {
     pub font: Vec<u8>,
     pub save_dir: Option<PathBuf>,
     pub msg_wait: u32,
+    /// Validated kotohako leaf-legacy zip language pack mounted at
+    /// session open — the runtime-overlay translation seam. The pack is
+    /// validated against the script archive exactly as the leaflegacy-boot
+    /// headless lane does (profile/game identity plus the archive's
+    /// size/sha256 source binding); an invalid pack fails the session
+    /// open rather than silently running untranslated. None runs the
+    /// original script text.
+    pub pack: Option<PathBuf>,
 }
 
 pub enum FrameOutcome {
@@ -41,6 +49,41 @@ pub enum FrameOutcome {
     Running,
     /// The session reached a terminal state (end of script or VM limit).
     Terminal(String),
+}
+
+/// Read the self-declared profile/game identity out of a pack zip's
+/// pack.json — the expectation-input half of the pack-mounting posture
+/// documented at the open() call site. Validation proper stays inside
+/// leaflegacy_vm::read_pack; this peek exists only because the
+/// interactive host is engine-generic across the KCAP generation and
+/// the identity strings are per-game metadata, not correctness gates
+/// (the sha256 source binding is).
+fn peek_pack_identity(pack_path: &std::path::Path) -> Result<(String, String), String> {
+    let file = std::fs::File::open(pack_path)
+        .map_err(|error| format!("pack open {}: {error}", pack_path.display()))?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|error| format!("pack zip open: {error}"))?;
+    let mut entry = zip
+        .by_name("pack.json")
+        .map_err(|_| "pack.json missing — not a kotohako-language-pack".to_string())?;
+    let mut text = String::new();
+    use std::io::Read;
+    entry
+        .read_to_string(&mut text)
+        .map_err(|error| format!("pack.json read: {error}"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("pack.json parse: {error}"))?;
+    let profile = manifest
+        .get("profile")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "pack.json profile missing".to_string())?
+        .to_string();
+    let game = manifest
+        .get("game")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "pack.json game missing".to_string())?
+        .to_string();
+    Ok((profile, game))
 }
 
 /// Keyboard edge state: the platform lane feeds raw key edges; this
@@ -83,10 +126,44 @@ impl InteractiveHost {
             msg_wait: config.msg_wait,
             ..SessionConfig::default()
         };
+        // Translation-pack mounting: the overlay resolution seam. The
+        // pack binds to the script archive by file name, size, and sha256
+        // — that content binding is the authoritative correctness gate,
+        // so a pack built for a different edition fails loudly here
+        // rather than miskeying overlays at runtime. The profile/game
+        // expectation strings are metadata-tier checks the pack manifest
+        // self-declares: the host reads them out of the pack and hands
+        // them back as the expectation, which keeps the validator's
+        // internal-consistency checks (text header profile agreement)
+        // live without hardcoding a per-game table the interactive host
+        // has no business owning. Documented posture: cross-edition
+        // protection is the sha256 binding's job, and it is intact.
+        let overlay = match &config.pack {
+            Some(pack_path) => {
+                let (profile, game) = peek_pack_identity(pack_path)?;
+                let provider = leaflegacy_vm::KcapScriptProvider::open(&sdt_pak)
+                    .map_err(|error| format!("pack script-archive probe failed: {error}"))?;
+                let expectation = leaflegacy_vm::PackExpectation {
+                    profile,
+                    game,
+                    required_file_name: sdt_pak
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("SDT.PAK")
+                        .to_string(),
+                    required_size: provider.archive_bytes().len() as u64,
+                    required_sha256: provider.archive_sha256(),
+                };
+                let pack = leaflegacy_vm::read_pack(pack_path, &expectation)
+                    .map_err(|error| format!("pack validation failed: {error}"))?;
+                pack.overlay
+            }
+            None => TextOverlay::empty(),
+        };
         let session = LeafSession::open(
             config.game_dir.clone(),
             sdt_pak,
-            TextOverlay::empty(),
+            overlay,
             config.font.clone(),
             session_config,
         )

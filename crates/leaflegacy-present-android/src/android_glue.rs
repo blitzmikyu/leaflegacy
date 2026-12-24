@@ -160,6 +160,11 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
         font,
         save_dir: if save_dir.is_empty() { None } else { Some(std::path::PathBuf::from(save_dir)) },
         msg_wait: msg_wait as u32,
+        // The Android lane's pack pass-through is launcher-side Java work
+        // (the LeaflegacyActivity integration owns pack installation);
+        // the field exists for the desktop lane. Android runs original
+        // text until the launcher wires it.
+        pack: None,
     };
     match InteractiveHost::open(&config) {
         Ok(host) => {
