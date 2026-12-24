@@ -6,6 +6,7 @@ members = [
   "crates/leaflegacy-runtime",
   "crates/leaflegacy-ffi",
   "crates/leaflegacy-cli",
+  "crates/leaflegacy-present",
 ]
 resolver = "3"
 
