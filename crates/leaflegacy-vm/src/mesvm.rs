@@ -203,6 +203,28 @@ pub enum EveVisualOp {
     /// remap, the bustup character-2 post-switch adjustment, and the
     /// op-600 heroine-2 pair selection.
     EngineFlag { value: u32 },
+    /// C6: op-8/9/10/11/14/15 sim-stat mutation — the raising-sim state
+    /// write with post-write values for evidence. Not a visual op in the
+    /// compositor sense, but carried on the same stream because it is an
+    /// execution-coherent state transition the proof harness records.
+    SimStatMutation {
+        opcode: u32,
+        amount: u32,
+        stat_a: u32,
+        stat_b: u32,
+        stat_c: u32,
+        stat_d: u32,
+        money: u32,
+    },
+    /// C6: op-76 EV_4C — the ADV→sim mode-transition wipe-out. NOT a sim
+    /// gameplay screen: the reversed evidence is the directional wipe
+    /// animation family (FUN_0044fbb0..004500b0) selected by the engine
+    /// mode byte. The compositor models the final faded-to-mode state.
+    SimModeWipeOut { mode: u32 },
+    /// C6: op-77 EV_4D — the sim→ADV mode-transition reinit + wipe-in.
+    /// Resets the bustup/cel layer state and re-randomizes the wipe
+    /// selector, then plays the wipe-in animation.
+    SimModeWipeIn { mode: u32 },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -242,6 +264,14 @@ pub struct EveVmConfig {
     pub evidence_line_cap: usize,
     /// Maximum call depth before declaring a runaway (corpus-safe high).
     pub max_call_depth: usize,
+    /// C6: the sim state the boot seeds. Retail boots heroine programs
+    /// from the native sim loop with date/schedule/flags live; the C4/C5
+    /// headless lane booted with zeroed sim state. This knob injects the
+    /// execution-coherent sim state — date_period seeds script variable 0
+    /// and date_secondary seeds variable 1 at event entry (FUN_00413b60:
+    /// +0x97518 = DAT_0051d260, +0x9751c = DAT_0051d264), and the object
+    /// compare array feeds the op-451..485 branches.
+    pub sim_state: crate::comic99sim::Comic99SimState,
 }
 
 impl Default for EveVmConfig {
@@ -252,6 +282,7 @@ impl Default for EveVmConfig {
             choice_index: 0,
             evidence_line_cap: 6_000,
             max_call_depth: 256,
+            sim_state: crate::comic99sim::Comic99SimState::zeroed(),
         }
     }
 }
@@ -300,14 +331,12 @@ pub struct EveVm {
     /// +0x94cd4 persistent-ish dword space written by op 63, read by the
     /// scene-select machinery (FUN_00416070).
     persistent: Vec<u32>,
-    /// DAT_0051ea38+0x1f0 object/stat dwords (FUN_00441960 input space).
-    objects: Vec<u32>,
-    /// FUN_004405e0 counter inputs: the object count at DAT_0051ea38+0x40
-    /// plus the DAT_00470010 threshold table (seven u32s, retail values
-    /// unknown — see note in compare execution).
-    counter_value: u32,
-    /// DAT_0051eaa8 single global compare value (opcodes 470-475 input).
-    dat_51eaa8: u32,
+    /// The raising-sim state (C6) — object/stat compare array, money,
+    /// date/period, location. Replaces the C4/C5 loose object/counter/
+    /// compare-value fields with the reversed execution-coherent model.
+    /// Object compares (op 451-485) read `sim.objects`; op 8-15 mutate
+    /// the stat/money dwords. See comic99sim.rs.
+    pub sim: crate::comic99sim::Comic99SimState,
     /// Choice result (+0x94ea0).
     choice_result: u32,
 
@@ -325,6 +354,13 @@ pub struct EveVm {
     scene_flag: u32,
     /// op-90/91 timed wait countdown in virtual frames.
     wait_frames: u32,
+    /// C6: the wipe-mode selector byte (retail interpreter+8) — the
+    /// op-76/77 mode-transition wipe dispatch input. Re-randomized by
+    /// op-77 through the retail LCG.
+    wipe_mode: u32,
+    /// C6: the retail RNG state (DAT_004767a0) — the FUN_004511c0
+    /// linear congruential generator state.
+    rng_state: u32,
 
     // Execution accounting.
     instructions_executed: u64,
@@ -357,6 +393,7 @@ impl EveVm {
             .iter()
             .position(|s| *s == stem)
             .unwrap_or(0);
+        let sim_state = config.sim_state.clone();
         let mut vm = Self {
             provider,
             config,
@@ -372,9 +409,7 @@ impl EveVm {
             vars: vec![0u32; 4096],
             globals: vec![0u32; 4096],
             persistent: vec![0u32; 64],
-            objects: vec![0u32; 64],
-            counter_value: 0,
-            dat_51eaa8: 0,
+            sim: sim_state,
             choice_result: 0,
             text_mode: 0,
             engine_state_64: 0,
@@ -383,6 +418,8 @@ impl EveVm {
             flag_501: false,
             scene_flag: 0,
             wait_frames: 0,
+            wipe_mode: 0,
+            rng_state: 0,
             instructions_executed: 0,
             pump_steps: 0,
             finished: false,
@@ -407,6 +444,13 @@ impl EveVm {
             entry,
             return_pc: None,
         });
+        // C6: FUN_00413b60 event-entry seeding — the native sim loop writes
+        // script variable 0 = DAT_0051d260 (date/period) and variable 1 =
+        // DAT_0051d264 before the interpreter runs. The zeroed-sim C4/C5
+        // boot left both zero; injected sim state now seeds them, which is
+        // the execution-coherent input the event scripts branch on.
+        vm.vars[0] = vm.sim.date_period;
+        vm.vars[1] = vm.sim.date_secondary;
         Ok(vm)
     }
 
@@ -525,6 +569,17 @@ impl EveVm {
         }
     }
 
+    /// The retail RNG — FUN_004511c0. Linear congruential generator:
+    /// state = state * 0x343fd + 0x269ec3, returns (state >> 16) & 0x7fff.
+    /// Used by op-77 for the wipe-mode re-randomization.
+    fn rng_next(&mut self) -> u32 {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(0x343fd)
+            .wrapping_add(0x269ec3);
+        (self.rng_state >> 16) & 0x7fff
+    }
+
     /// Jump within the current entry: pc = word target (FUN_00413e40's
     /// `base + target*4` write).
     fn jump(&mut self, target: u32) {
@@ -532,28 +587,17 @@ impl EveVm {
         self.jumped = true;
     }
 
-    /// FUN_00441960 three-way object compare: returns 0 when equal,
-    /// 1 when param < object, 2 when param > object (2 - (param < obj)).
+    /// FUN_00441960 three-way object compare — delegated to the sim-state
+    /// model (C6). Returns 0 when equal, 1 when param < object, 2 when
+    /// param > object (2 - (param < obj)).
     fn object_compare(&self, index: u32, value: u32) -> u32 {
-        let obj = self.objects.get(index as usize).copied().unwrap_or(0);
-        if value == obj {
-            0
-        } else {
-            2 - u32::from(value < obj)
-        }
+        self.sim.object_compare(index, value)
     }
 
-    /// FUN_00441580 all-slots monotone scan: returns 1 when every one of
-    /// the first 15 object slots is >= slot[index]'s value.
+    /// FUN_00441580 all-slots monotone scan — delegated to the sim-state
+    /// model (C6).
     fn object_scan_max(&self, index: u32) -> u32 {
-        let reference = self.objects.get(index as usize).copied().unwrap_or(0);
-        for slot in 0..15 {
-            let value = self.objects.get(slot).copied().unwrap_or(0);
-            if value > reference {
-                return 0;
-            }
-        }
-        1
+        self.sim.object_scan_max(index)
     }
 
     /// Execute one opcode at the current pc. Returns Ok(true) while
@@ -1058,32 +1102,32 @@ impl EveVm {
             // 470-475: width-2 compares against DAT_0051eaa8 (engine state
             // compare input — the sim date/period value in retail).
             470 => {
-                if self.dat_51eaa8 == arg!(0) {
+                if self.sim.compare_value == arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             471 => {
-                if self.dat_51eaa8 != arg!(0) {
+                if self.sim.compare_value != arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             472 => {
-                if arg!(0) <= self.dat_51eaa8 {
+                if arg!(0) <= self.sim.compare_value {
                     self.jump(arg!(1));
                 }
             }
             473 => {
-                if self.dat_51eaa8 <= arg!(0) {
+                if self.sim.compare_value <= arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             474 => {
-                if arg!(0) < self.dat_51eaa8 {
+                if arg!(0) < self.sim.compare_value {
                     self.jump(arg!(1));
                 }
             }
             475 => {
-                if self.dat_51eaa8 < arg!(0) {
+                if self.sim.compare_value < arg!(0) {
                     self.jump(arg!(1));
                 }
             }
@@ -1091,32 +1135,32 @@ impl EveVm {
             // first threshold table entry strictly below the object count;
             // headless exposes it as a stubbed zero input with state).
             480 => {
-                if self.counter_value == arg!(0) {
+                if self.sim.counter_value() == arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             481 => {
-                if self.counter_value != arg!(0) {
+                if self.sim.counter_value() != arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             482 => {
-                if arg!(0) <= self.counter_value {
+                if arg!(0) <= self.sim.counter_value() {
                     self.jump(arg!(1));
                 }
             }
             483 => {
-                if self.counter_value <= arg!(0) {
+                if self.sim.counter_value() <= arg!(0) {
                     self.jump(arg!(1));
                 }
             }
             484 => {
-                if arg!(0) < self.counter_value {
+                if arg!(0) < self.sim.counter_value() {
                     self.jump(arg!(1));
                 }
             }
             485 => {
-                if self.counter_value < arg!(0) {
+                if self.sim.counter_value() < arg!(0) {
                     self.jump(arg!(1));
                 }
             }
@@ -1278,16 +1322,32 @@ impl EveVm {
                 });
             }
             76 => {
-                // EV_4C: sim-mode dispatch on engine state — the native
-                // mode-switch machinery (FUN_0044fxxx family, schedule/
-                // calendar screen drivers). C6 native screens: stub-with-
-                // state per the pia-radish policy.
-                self.record_stub(opcode, &ops, "sim-mode dispatch (FUN_0044fxxx mode drivers) — native sim screen, C6 stub");
+                // EV_4C (C6-corrected): the ADV→sim mode-transition
+                // wipe-out, NOT a sim gameplay screen. The reversed
+                // evidence is a directional wipe-out animation dispatched
+                // on the engine mode byte (interpreter+8): modes 0-5,7 →
+                // FUN_0044fd20/0044fc40/0044fda0/0044fee0/00450020/
+                // 004500b0/0044fbb0 — 9-step directional wipes. The
+                // compositor models the final faded-to-mode state. The
+                // gameplay screens proper are the op-490 sub-dispatch.
+                self.visual_op(EveVisualOp::SimModeWipeOut {
+                    mode: self.wipe_mode,
+                });
             }
             77 => {
-                // EV_4D: cleanup + sim-mode reinit (FUN_004511c0 state
-                // write + mode-driver reentry). Same C6 handoff.
-                self.record_stub(opcode, &ops, "sim-mode reinit (FUN_004511c0 + mode drivers) — native sim screen, C6 stub");
+                // EV_4D (C6-corrected): the sim→ADV mode-transition
+                // reinit + wipe-in. Retail resets the bustup/cel layer
+                // state (interpreter+0x11c/+0x120 zeroed, the +0x94cd0
+                // double-buffer flip), then re-randomizes the wipe
+                // selector (rng % 6 → interpreter+8) and plays the
+                // wipe-in animation (FUN_0044fc80/0044fbf0/0044fd50/
+                // 0044fde0/0044ffd0/00450060/0044fb60). Headless models
+                // the re-randomization through the deterministic rng and
+                // emits the wipe-in for the compositor.
+                self.wipe_mode = self.rng_next() % 6;
+                self.visual_op(EveVisualOp::SimModeWipeIn {
+                    mode: self.wipe_mode,
+                });
             }
             78 | 79 => {
                 // EV_4E/EV_4F: parameterized palette effects — FUN_00433f00/
@@ -1345,10 +1405,30 @@ impl EveVm {
                 // display flush; headless no-op.
             }
             700 => {
-                // EV_2BC: scene/counter arithmetic against the object table
-                // (FUN_00440610 writes one object slot from the schedule
-                // table). Sim-side state: stub-with-state.
-                self.record_stub(opcode, &ops, "object-slot arithmetic from schedule table (FUN_00440610) — sim-side state, C6");
+                // EV_2BC (C6-corrected): money increment by the
+                // schedule-pay table — FUN_00440610(money,
+                // DAT_004727c0[(schedule_slot + daytype*8)]). The schedule
+                // selection inputs (DAT_0051ebe8 slot, DAT_0051eacc
+                // daytype) are native-screen state the bytecode does not
+                // carry; the headless lane models the zeroed-selection
+                // index (table[0] = 19500) and records the assumption.
+                // The exact clamp semantics (money cap 9,000,000) are
+                // applied through the sim-state model.
+                let pay = crate::comic99sim::COMIC99_SCHEDULE_PAY_TABLE[0];
+                let clamped = self.sim.op14_money_inc(pay);
+                if clamped {
+                    self.clamp_event("op700-money-cap");
+                }
+                self.visual_op(EveVisualOp::SimStatMutation {
+                    opcode,
+                    amount: pay,
+                    stat_a: self.sim.stat_a,
+                    stat_b: self.sim.stat_b,
+                    stat_c: self.sim.stat_c,
+                    stat_d: self.sim.stat_d,
+                    money: self.sim.money,
+                });
+                self.record_stub(opcode, &ops, "money += schedule-pay table[zeroed-selection] (FUN_00440610 + DAT_004727c0) — schedule-slot input is native-screen state, zero-index modeled");
             }
             701 => {
                 // EV_2BD: +0x94d98 = a (text-mode variant, no display call).
@@ -1381,10 +1461,46 @@ impl EveVm {
                 self.record_stub(opcode, &ops, "engine counter inc/dec (DAT_0051eaa0 family) — sim-side state");
             }
             8 | 9 | 10 | 11 | 14 | 15 => {
-                // object-system ops on DAT_0051ea38 (FUN_00440xxx family —
-                // stat object mutation). Track what we can: these write the
-                // object space the 451-485 compares read.
-                self.record_stub(opcode, &ops, "object-system mutation (FUN_00440xxx) — sim-side stat object write, C6");
+                // object-system mutations on DAT_0051ea38 — C6 implemented.
+                // These write the raising-sim stat/money dwords with the
+                // exact retail clamp semantics (FUN_00432c60/00432c90):
+                //   op 8  FUN_00440da0: stat_a += a clamp 99
+                //   op 9  FUN_00440e20: stat_b += a clamp 99
+                //   op 10 FUN_00440d00: stat_c += a clamp 99
+                //   op 11 FUN_00440e90: stat_d += a clamp 99
+                //   op 14 FUN_00440610: money  += a clamp 9,000,000
+                //   op 15 FUN_00440630: money  -= a clamp 0
+                // The schedule-history side effects (the +0x508 event
+                // record ring) are native-screen bookkeeping, not
+                // execution-coherent — recorded as a sim mutation event.
+                let amount = arg!(0);
+                let clamped = match opcode {
+                    8 => self.sim.op8_stat_a_inc(amount),
+                    9 => self.sim.op9_stat_b_inc(amount),
+                    10 => self.sim.op10_stat_c_inc(amount),
+                    11 => self.sim.op11_stat_d_inc(amount),
+                    14 => self.sim.op14_money_inc(amount),
+                    _ => self.sim.op15_money_dec(amount),
+                };
+                if clamped {
+                    self.clamp_event(match opcode {
+                        8 => "op8-stat-a-cap",
+                        9 => "op9-stat-b-cap",
+                        10 => "op10-stat-c-cap",
+                        11 => "op11-stat-d-cap",
+                        14 => "op14-money-cap",
+                        _ => "op15-money-floor",
+                    });
+                }
+                self.visual_op(EveVisualOp::SimStatMutation {
+                    opcode,
+                    amount,
+                    stat_a: self.sim.stat_a,
+                    stat_b: self.sim.stat_b,
+                    stat_c: self.sim.stat_c,
+                    stat_d: self.sim.stat_d,
+                    money: self.sim.money,
+                });
             }
             _ => {
                 if !self.unknown_opcodes.contains(&opcode) {

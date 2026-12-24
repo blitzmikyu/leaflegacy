@@ -1,4 +1,5 @@
 pub mod comic99scene;
+pub mod comic99sim;
 pub mod evsvm;
 pub mod expression;
 pub mod headless;
@@ -13,6 +14,10 @@ pub use comic99scene::{
     BustupResolution, COMIC99_CHARACTER_STEMS, COMIC99_SCREEN_HEIGHT, COMIC99_SCREEN_WIDTH,
     Comic99Assets, Comic99EndingCg, Comic99Layer, Comic99Scene, Comic99SceneEvent,
     Comic99ScreenEffect, census_events, character_stem,
+};
+pub use comic99sim::{
+    COMIC99_COUNTER_THRESHOLDS, COMIC99_LOCATION_TABLE, COMIC99_MONEY_CAP, COMIC99_OBJECT_SLOTS,
+    COMIC99_STAT_CAP, Comic99SimState, stat_clamp_dec, stat_clamp_inc,
 };
 pub use evsvm::{
     EvsScanHit, EvsScanReport, EvsSimState, XorShift32, scan_evs,

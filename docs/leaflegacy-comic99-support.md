@@ -421,3 +421,196 @@ execution rendering real scene frames.
    layout state machine) is presentation fidelity not yet implemented.
 5. The a/b/c/d bustup animation sub-frame family (asa01_1a-d.msk triplets)
    is inventory-known but unwired — lip/eye animation cels.
+
+## 9. Phase C6 — the sim-state execution layer (2026-12-24)
+
+The raising-sim reversing and the execution-coherent state model. The
+headless lane now carries the sim state the bytecode choreography reads
+and writes, the op-8-15 object mutations execute with exact retail clamp
+semantics, and sim state feeds the FUN_00416070 bustup resolution —
+closing the documented C5 deep-entry residual at the resolution layer.
+
+### 9.1 Reversing method
+
+Full-program Ghidra decompilation export of the retail Comic.exe
+(sha256 078ca1c5…) through the REA MCP — 1,914 functions to local disk
+(decompile_all), then systematic reading of the sim-side function
+families. The export-first workflow replaced the per-function query
+round-trips of the C1/C5 lanes and is the method recommendation for
+future native reversing lanes.
+
+### 9.2 The central architectural finding: op-76/77 are NOT sim screens
+
+The C4/C5 documentation characterized op-76/77 as 
+
+## 9. Phase C6 — the sim-state execution layer (2026-12-24)
+
+The raising-sim reversing and the execution-coherent state model. The
+headless lane now carries the sim state the bytecode choreography reads
+and writes, the op-8-15 object mutations execute with exact retail clamp
+semantics, and sim state feeds the FUN_00416070 bustup resolution —
+closing the documented C5 deep-entry residual at the resolution layer.
+
+### 9.1 Reversing method
+
+Full-program Ghidra decompilation export of the retail Comic.exe
+(sha256 078ca1c5…) through the REA MCP — 1,914 functions to local disk
+(`decompile_all`), then systematic reading of the sim-side function
+families. The export-first workflow replaced the per-function query
+round-trips of the C1/C5 lanes and is the method recommendation for
+future native reversing lanes.
+
+### 9.2 The central architectural finding: op-76/77 are NOT sim screens
+
+The C4/C5 documentation characterized op-76/77 as "sim-mode dispatch /
+native sim screen drivers." The decompilation proves this wrong in a
+load-bearing way:
+
+- **op-76 (EV_4C)** dispatches one of seven directional **wipe-out
+  transition animations** (FUN_0044fd20/0044fc40/0044fda0/0044fee0/
+  00450020/004500b0/0044fbb0) selected by the engine mode byte at
+  interpreter+8. Each is a 9-step directional wipe (horizontal/
+  vertical/blinds variants) animating the screen toward the mode
+  boundary — pure presentation choreography, no gameplay logic.
+- **op-77 (EV_4D)** resets the bustup/cel layer state (interpreter
+  +0x11c/+0x120 zeroed, the +0x94cd0 double-buffer flip), then
+  **re-randomizes the wipe selector** through the retail LCG
+  (FUN_004511c0: state = state*0x343fd + 0x269ec3, result (state>>16)
+  & 0x7fff; the mode byte becomes rng % 6) and plays the wipe-in
+  animation family.
+
+The actual sim gameplay screens are the **op-490 sub-dispatch** tree:
+FUN_00416630 switches sub-case 0..0x31 into ~50 screen-class constructors
+(save/load/config/backlog/cgmode/schedule-edit/stat-screens/shop/
+parttime). Those are the interactive native screens, and they remain
+recorded-never-implemented per the record-vs-implement discipline.
+
+### 9.3 The sim is scripted choreography, not a schedule table
+
+The day loop FUN_00408e00 is a hardcoded event-choreography tree
+switching on DAT_0051d260 (the date/period index, 0..~11) with
+hand-coded FUN_00416600 event-viewed checks (`obj + (entry + heroine*200)
+*4 + 0x955d8 == 0` — the per-entry viewed bitfield) and FUN_00413830
+event triggers. Event binding is scripted into the binary, not data-
+driven. The player-facing schedule editor exists as artwork/screen
+classes but its outcomes feed the same hardcoded tree. This is the
+opposite of the DCE generation's EVS table-driven model.
+
+### 9.4 The sim-state inventory
+
+Recovered state, all byte-verified against the retail binary:
+
+- **DAT_0051ea38 object block** — the raising-sim state object. The
+  compare array at +0x1f0 is a 15-slot dword array (FUN_00441580 scan
+  bound) of heroine-affection/story-progress stats — the op-451..485
+  compare inputs. FUN_00441960 three-way compare: 0 equal / 1 object
+  greater / 2 object smaller (`2 - (value < obj)`).
+- **Stat training dwords** +0x44/+0x48/+0x4c/+0x54 — incremented by
+  op 8/9/11/10 through FUN_00432c60 with cap 99. Retail clamp shape:
+  `if cap - amount < *slot { *slot = cap } else { *slot += amount }`
+  — exact-boundary hits add without clamping.
+- **Money** +0x70 — op 14 (FUN_00440610) adds with cap 9,000,000;
+  op 15 (FUN_00440630) pre-caps the operand at current money then
+  subtracts floor 0 through FUN_00432c90.
+- **DAT_00470010 counter thresholds** — byte-exact [0, 30, 500, 1000,
+  2000, 4000, 8000]; FUN_004405e0 returns the highest index whose
+  threshold is below the object count (the op-480..485 input).
+- **DAT_0046c248 location scan table** — byte-exact 21 entries
+  [2,3,4,5,6,7,8,44,46,50,51,54,55,56,57,58,61,62,97,98,102]; the
+  bustup resolution scans +0x94e9c against it.
+- **DAT_004727c0 schedule-pay table** — byte-exact 16 money amounts
+  (19500..184400); op-700 adds table[schedule_slot + daytype*8] to
+  money. The selection indices are native-screen state.
+- **DAT_00470030 init table** — object slot 0 initialized to 10, the
+  rest zero (the retail cold-start state).
+- **DAT_0051d260 date/period + DAT_0051d264 secondary** — seeded into
+  script variables 0/1 at event entry (FUN_00413b60: +0x97518/+0x9751c).
+
+### 9.5 Time-of-day bustup resolution — the full FUN_00416070 switch
+
+The C5 zeroed-sim resolution is now the zero-input special case of the
+full per-character switch, driven by live sim state:
+
+| char | resolution | zero-input result |
+|---|---|---|
+| 1 | FUN_00420a50: date in {0,1,5,6,7}→1, {8..11}→3, else 2 | 1 |
+| 2 | special-location scan→4; else date≤6→7; else 3-locflag | 7 |
+| 3 | FUN_00420ab0: date in [2,5]→1 else 2 | 2 |
+| 4 | FUN_00420ad0: (6<date)+1 | 1 |
+| 5 | loc==9: date≤5→4 else 5; else date≤5→1; date>6→3-locflag; else 2 | 1 |
+| 6 | op65 flag→4; special-loc→5; date<7→1 else 2 | 1 |
+| 7 | date≤6→1 else 2 | 1 |
+| 8 | loc==0x2f/special/0xf→1 else 5 | 5 |
+| 10 | FUN_00420aa0: 2-(date<6) | 1 |
+| others | 1 | 1 |
+
+Plus the post-switch adjustment: character 2 with variant < 5 and the
+op-64 mirror nonzero → variant += 6.
+
+### 9.6 What is implemented vs recorded
+
+Implemented (execution-coherent, feeds control flow or resolution):
+- `Comic99SimState` — the object compare array, stat/money dwords,
+  date/period, location, with exact retail clamp/compare semantics
+  (crates/leaflegacy-vm/src/comic99sim.rs). Unit-tested against the
+  reversed clamp shapes.
+- op 8/9/10/11/14/15 object mutations execute in the VM, emitting
+  `SimStatMutation` visual-stream events with post-write values.
+- op-700 money-write with the byte-exact schedule-pay table (zero-index
+  selection modeled; the selection is native-screen state).
+- Sim-state injection: `EveVmConfig.sim_state` seeds script variables
+  0/1 and the object compare array at boot; the proof binary exposes
+  `--sim-date/--sim-location/--sim-date-secondary/--sim-object`.
+- FUN_00416070 bustup resolution reads the live sim state in the
+  compositor; the zeroed-sim C5 paths are byte-exact preserved as the
+  zero-input special case (regression-proven).
+- op-76/77 corrected to the wipe-transition model with the retail LCG
+  re-randomization; emitted as `SimModeWipeOut/In` events.
+
+Recorded, never implemented (native interactive screens):
+- The op-490 sub-dispatch tree (~50 screen classes: save/load/config/
+  backlog/cgmode/schedule-edit/stat/shop/parttime). These are interactive
+  native UI with cursor/animation state — the record-vs-implement
+  boundary. Their construction/dispatch is documented; their pixel-level
+  reimplementation is future interactive-host scope, not headless scope.
+- The hardcoded day-loop event-choreography tree (FUN_00408e00) — native
+  master orchestration, not bytecode. Documented; not reimplemented.
+
+### 9.7 Evidence and regression
+
+Evidence `evidence/comic99-sim-0001/` (gitignored, local-only):
+- **Regression gate**: zeroed-sim asa-entry0 no-font captures hash-match
+  the frozen C5 evidence byte-exact (`9b9a3af8…`/`0d0d1ed0…`/`f7621baf…`
+  series) — the refactor preserves the zero-input resolution exactly.
+- **Sim-driven rendering**: `--sim-date 8` switches the bustup resolution
+  to `sim-case-6-date8-loc0` variant 2, rendering asa01_2/02_2/03_2
+  (the autumn/winter outfit family) with distinct frame hashes — coherent
+  artwork visually verified. This is the C5 deep-entry residual closed
+  at the resolution layer.
+- **Behavioral op-8-15**: yu-e38 fires op-11 (stat_d += 2) in-corpus.
+  Most static occurrences sit behind sim-state branches (the documented
+  zeroed-sim handoff boundary); the fired cases prove the execution path.
+- **Corpus static census** (byte-verified against the C4 census): op-76
+  ×296, op-77 ×296, op-490 ×116 — matching the documented counts exactly;
+  op 8-15 ×132 total static occurrences across the heroine programs.
+
+### 9.8 Honest residuals (C6 follow-ups)
+
+1. **The op-490 interactive screens are not reimplemented** — they are
+   the true remaining cost center (the roadmap's estimate holds). They
+   are interactive native UI requiring the host input/presentation loop,
+   not headless execution. Recorded at the dispatch level.
+2. **op-700 schedule-slot selection** is native-screen state; the
+   zero-index pay is modeled. Full fidelity requires the schedule-editor
+   state machine.
+3. **The day-loop tree** (FUN_00408e00) is documented but not executed —
+   it is the native master loop the host would drive, sequencing days
+   and triggering events. A headless day-loop skeleton is future scope.
+4. **Object-write opcodes beyond 8-15**: the object compare array
+   (+0x1f0) is written by native sim systems (affection progression),
+   not by any eve opcode — the array is read-only from the bytecode's
+   perspective. Injecting values through `--sim-object` is the correct
+   model of "the native loop wrote these between events."
+5. The item/skill record tables (DAT_00472b00 family — doujinshi item
+   inventory with stride 0x68) are inventoried but their gameplay
+   semantics (which items affect which stats) are not fully mapped.

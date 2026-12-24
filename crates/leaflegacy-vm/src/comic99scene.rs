@@ -132,6 +132,14 @@ pub struct Comic99Scene {
     /// The op-64 engine flag (DAT_0051ef34) — input to the op-41 param
     /// remap and the op-600 heroine-2 name variant.
     pub engine_flag_64: u32,
+    /// The op-65 engine state dword mirror (DAT_0051ef38) — input to the
+    /// bustup character-6 resolution path.
+    pub engine_flag_65: u32,
+    /// C6: the raising-sim state feeding the FUN_00416070 bustup
+    /// resolution. When this is the zeroed state the resolution takes the
+    /// documented C5 zero paths; when the proof harness injects live sim
+    /// state the full per-character switch is honored.
+    pub sim: crate::comic99sim::Comic99SimState,
     /// The op-47/op-40 scene id most recently written (evidence).
     pub scene_id: u32,
     /// Event stream for the visual evidence chain.
@@ -338,38 +346,106 @@ impl Comic99Scene {
     }
 
     /// op-61/62/66 bustup resolution — FUN_00416070. The op-63 persistent
-    /// override wins; otherwise the zeroed-sim resolution path. Returns the
-    /// resolution for evidence even when the member is absent.
+    /// override wins; otherwise the per-character switch resolves the
+    /// variant from the live sim state (C6: `self.sim` date/period,
+    /// location, the op-64/65 engine flags). With zeroed sim state the
+    /// resolution takes the documented C5 zero paths exactly — the
+    /// zero-input special case of the same switch, not a separate model.
+    /// Returns the resolution for evidence even when the member is absent.
     pub fn resolve_bustup(
         &self,
         character: u32,
         scene: u32,
         persistent_override: u32,
     ) -> BustupResolution {
+        let date = self.sim.date_period;
+        let loc = self.sim.location;
+        let special = self.sim.location_is_special();
+        let locflag = self.sim.location_flag();
         let (mut variant, path) = if persistent_override != 0 {
             (persistent_override, "op63-persistent-override".to_string())
         } else {
-            // Zeroed-sim resolution of the FUN_00416070 switch. With
-            // DAT_0051d260==0, +0x94e9c==0, DAT_0051ef34==0, DAT_0051ef38==0:
-            // case 1 → FUN_00420a50: d260 in {0,1,5,6,7} → 1.
-            // case 2 → DAT_0051d260=0 in [0,6] → iVar5=7.
-            // case 3 → FUN_00420ab0: d260 in [2,5] → 1 else 2; 0 < 2 → 2.
-            // case 4 → FUN_00420ad0: (6 < d260)+1 → 1.
-            // case 5 → +0x94e9c==9 false; d260=0 in [-1,6) → iVar5=1.
-            // case 6 → DAT_0051ef38==0; scan misses; d260=0 → the 7-compare
-            //   path: 0-7 negative → iVar5=1.
-            // case 7 → d260=0 >= 0; 0-6 negative → iVar5=1.
-            // case 8 → +0x94e9c=0: 0!=0xf, 0!=0x2f, scan misses → iVar5=5.
-            // case 10 → FUN_00420aa0: 2 - (d260<6) → 2-1 = 1.
-            // cases 9/0xb-0xe/0x2b-0x2e → iVar5=1.
+            // Full FUN_00416070 per-character switch (C6). Zeroed sim state
+            // (date=0, loc=0, flags=0) reproduces the documented C5 zero
+            // paths as the zero-input special case.
             let v = match character {
-                1 => 1,
-                2 => 7,
-                3 => 2,
-                8 => 5,
+                // case 1 → FUN_00420a50 time-of-day: {0,1,5,6,7}→1,
+                // {8..11}→3, else 2.
+                1 => self.sim.time_of_day_variant_case1(),
+                // case 2 → special-location scan wins variant 4; else
+                // date in [0,6] → 7; else 3 - (locflag != 0).
+                2 => {
+                    if special {
+                        4
+                    } else if date <= 6 {
+                        7
+                    } else {
+                        3 - u32::from(locflag != 0)
+                    }
+                }
+                // case 3 → FUN_00420ab0: date in [2,5] → 1 else 2.
+                3 => self.sim.time_of_day_variant_case3(),
+                // case 4 → FUN_00420ad0: (6 < date) + 1.
+                4 => self.sim.time_of_day_variant_case4(),
+                // case 5 → loc==9: date in [0,5]→4 else 5. Else date in
+                // [0,5] → 1; date > 6 → 3 - locflag; else 2.
+                5 => {
+                    if loc == 9 {
+                        if date <= 5 {
+                            4
+                        } else {
+                            5
+                        }
+                    } else if date <= 5 {
+                        1
+                    } else if date > 6 {
+                        3 - u32::from(locflag != 0)
+                    } else {
+                        2
+                    }
+                }
+                // case 6 → op-65 flag nonzero → 4; else special-loc → 5;
+                // else date < 7 → 1 else 2.
+                6 => {
+                    if self.engine_flag_65 != 0 {
+                        4
+                    } else if special {
+                        5
+                    } else if date < 7 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                // case 7 → date <= 6 → 1 else 2.
+                7 => {
+                    if date <= 6 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                // case 8 → loc==0xf → fallthrough to 1; loc==0x2f → 1;
+                // special-loc → 1; else 5.
+                8 => {
+                    if loc == 0x2f || special || loc == 0xf {
+                        1
+                    } else {
+                        5
+                    }
+                }
+                // case 10 → FUN_00420aa0: 2 - (date < 6).
+                10 => self.sim.time_of_day_variant_case10(),
+                // cases 9/0xb-0xe/0x2b-0x2e → 1.
                 _ => 1,
             };
-            (v, format!("zeroed-sim-case-{character}"))
+            let zero = date == 0 && loc == 0 && self.engine_flag_65 == 0;
+            let label = if zero {
+                format!("zeroed-sim-case-{character}")
+            } else {
+                format!("sim-case-{character}-date{date}-loc{loc}")
+            };
+            (v, label)
         };
         // FUN_00416070 post-switch adjustment: character 2 with variant < 5
         // and the op-64 mirror at +0x94d90 nonzero → variant += 6 (the

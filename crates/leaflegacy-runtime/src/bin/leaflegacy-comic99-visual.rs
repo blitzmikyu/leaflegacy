@@ -107,6 +107,24 @@ struct Args {
     /// not reach op-600 (it sits behind sim-state branches).
     #[arg(long)]
     probe_ending_cg: Option<u32>,
+    /// C6: inject the sim date/period index (DAT_0051d260). Seeds script
+    /// variable 0 and drives the time-of-day bustup resolution — the
+    /// execution-coherent input the deep-entry op-41/42/45/46/600 coverage
+    /// waits on.
+    #[arg(long)]
+    sim_date: Option<u32>,
+    /// C6: inject the sim location index (+0x94e9c) — the bustup-resolution
+    /// special-location scan input.
+    #[arg(long)]
+    sim_location: Option<u32>,
+    /// C6: inject the secondary date value (DAT_0051d264 → script var 1).
+    #[arg(long)]
+    sim_date_secondary: Option<u32>,
+    /// C6: inject object/stat compare-array values as `index:value` pairs
+    /// (comma-separated) — the op-451..485 branch inputs. Example:
+    /// `--sim-object 2:60,5:90` sets object slots 2 and 5.
+    #[arg(long)]
+    sim_object: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,15 +232,48 @@ fn main() -> anyhow::Result<()> {
     let provider = Pak1EventProvider::open(&event_pak)
         .with_context(|| format!("open {}", event_pak.display()))?;
     let assets = Group1Assets::open(&args.game_dir)?;
+
+    // C6: build the injected sim state from the --sim-* knobs. The default
+    // is the zeroed state (the C4/C5 boot model); any injected value makes
+    // the boot non-zeroed and is recorded in the evidence.
+    let mut sim_state = leaflegacy_vm::Comic99SimState::zeroed();
+    if let Some(date) = args.sim_date {
+        sim_state.date_period = date;
+    }
+    if let Some(loc) = args.sim_location {
+        sim_state.location = loc;
+    }
+    if let Some(ds) = args.sim_date_secondary {
+        sim_state.date_secondary = ds;
+    }
+    for pair in &args.sim_object {
+        if let Some((idx, val)) = pair.split_once(':') {
+            if let (Ok(i), Ok(v)) = (idx.trim().parse::<usize>(), val.trim().parse::<u32>()) {
+                if i < leaflegacy_vm::COMIC99_OBJECT_SLOTS {
+                    sim_state.objects[i] = v;
+                }
+            }
+        }
+    }
+    let sim_injected = args.sim_date.is_some()
+        || args.sim_location.is_some()
+        || args.sim_date_secondary.is_some()
+        || !args.sim_object.is_empty();
+
     let config = EveVmConfig {
         max_instructions: args.max_instructions,
+        sim_state: sim_state.clone(),
         ..EveVmConfig::default()
     };
     let vm = EveVm::new(provider, &args.stem, args.entry, config)?;
     let report = vm.run()?;
 
-    // Replay the visual op stream through the compositor.
+    // Replay the visual op stream through the compositor. The compositor's
+    // sim state is seeded with the same injection so the FUN_00416070
+    // resolution reads the live values; op-8-15 mutations in the stream
+    // then advance it in step with execution.
     let mut scene = Comic99Scene::default();
+    scene.sim = sim_state.clone();
     let font_data = match &args.font {
         Some(path) => Some(std::fs::read(path)?),
         None => None,
@@ -411,6 +462,9 @@ fn main() -> anyhow::Result<()> {
                 EveVisualOp::SoundCleanup => "sound-cleanup",
                 EveVisualOp::TimedWait { .. } => "timed-wait",
                 EveVisualOp::EngineFlag { .. } => "engine-flag",
+                EveVisualOp::SimStatMutation { .. } => "sim-stat-mutation",
+                EveVisualOp::SimModeWipeOut { .. } => "sim-mode-wipe-out",
+                EveVisualOp::SimModeWipeIn { .. } => "sim-mode-wipe-in",
             };
             *map.entry(kind.to_string()).or_insert(0u64) += 1;
         }
@@ -426,6 +480,13 @@ fn main() -> anyhow::Result<()> {
             "detail": report.detail,
             "instructions": report.instructions,
             "text_lines": report.text_lines,
+        },
+        "sim_state": {
+            "injected": sim_injected,
+            "date_period": sim_state.date_period,
+            "date_secondary": sim_state.date_secondary,
+            "location": sim_state.location,
+            "objects": sim_state.objects,
         },
         "visual_ops": {
             "total": op_count,
@@ -577,6 +638,45 @@ fn apply_ops(
                 scene.event_cel = None;
                 scene.bustup = None;
                 scene.ending = None;
+            }
+            EveVisualOp::SimStatMutation {
+                opcode,
+                amount,
+                ..
+            } => {
+                // C6: mirror the sim-stat mutation into the compositor's
+                // sim state so subsequent bustup/scene resolution reads
+                // the live values. The stat/money dwords do not feed the
+                // FUN_00416070 resolution directly, but object writes in
+                // the same family can — keep the mirror exact.
+                let amount = *amount;
+                match opcode {
+                    8 => {
+                        scene.sim.op8_stat_a_inc(amount);
+                    }
+                    9 => {
+                        scene.sim.op9_stat_b_inc(amount);
+                    }
+                    10 => {
+                        scene.sim.op10_stat_c_inc(amount);
+                    }
+                    11 => {
+                        scene.sim.op11_stat_d_inc(amount);
+                    }
+                    14 => {
+                        scene.sim.op14_money_inc(amount);
+                    }
+                    15 => {
+                        scene.sim.op15_money_dec(amount);
+                    }
+                    _ => {}
+                }
+            }
+            EveVisualOp::SimModeWipeOut { .. } | EveVisualOp::SimModeWipeIn { .. } => {
+                // C6: the mode-transition wipe. Collapsed headless — the
+                // final faded state is a full-screen dim, which the ADV
+                // slice already models through the fade effects. Recorded
+                // in the op census for evidence; no compositor mutation.
             }
             _ => {}
         }
