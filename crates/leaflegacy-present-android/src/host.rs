@@ -68,9 +68,6 @@ pub struct InteractiveHost {
     hover_highlight: Option<usize>,
     skip_input_was_active: bool,
     frames_since_flush: u32,
-    /// Wall-clock pacing support: the Android lane advances the mixer by
-    /// real render deltas; host tests use the engine-frame quantum.
-    last_click_latched: bool,
 }
 
 impl InteractiveHost {
@@ -103,7 +100,6 @@ impl InteractiveHost {
             hover_highlight: None,
             skip_input_was_active: false,
             frames_since_flush: 0,
-            last_click_latched: false,
         })
     }
 

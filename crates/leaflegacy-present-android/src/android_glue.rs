@@ -684,7 +684,7 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
 /// Status string for diagnostics/selftest evidence.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_nativeStatus(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _class: JClass,
 ) -> jstring {
     let guard = HOST.lock().unwrap();
