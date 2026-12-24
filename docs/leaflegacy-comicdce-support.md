@@ -1,9 +1,13 @@
 # Comic Party DCE AR10/SPT generation: opcode-table recovery and headless interpreter
 
-Status: D1+D2 complete (patch 0127) and phase **D3 EVS semantics recovery
+Status: D1+D2 complete (patch 0127), phase **D3 EVS semantics recovery
 complete — commit-gate verdict GO** (2026-12-23, patch
-`0129-leaflegacy-comicdce-evs-semantics.patch`): 1,620/1,620 EVS records
-parse exactly, 1,620/1,620 event selections resolve through the
+`0129-leaflegacy-comicdce-evs-semantics.patch`), and phase **D4 the visual
+ADV slice complete** (2026-12-24): headless execution rendering real scene
+frames at the C5 standard — backgrounds, event cels, pose bustup stacks
+with correct alpha composition, text plates — hash-chained capture evidence
+in `evidence/comicdce-visual-0001/`; see §8. D3 milestone: 1,620/1,620 EVS
+records parse exactly, 1,620/1,620 event selections resolve through the
 (row,col)->TBL binding to members existing in SCRIPT.AR1, the evs-handoff
 boundary is eliminated. Earlier milestone: SPT opcode table recovery
 **complete at the Kusari evidence standard**
