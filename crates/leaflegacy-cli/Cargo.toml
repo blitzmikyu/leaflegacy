@@ -1,0 +1,17 @@
+[package]
+name = "leaflegacy-cli"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "leaflegacy-boot"
+path = "src/main.rs"
+
+[dependencies]
+leaflegacy-vm = { path = "../leaflegacy-vm" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
