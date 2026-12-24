@@ -9,11 +9,17 @@ small and self-contained:
   through the `--main-pack` command-line override (Godot 4.5.x Android).
 - jni/<abi>/libleaflegacy_ffi.so — the Rust engine core cdylib, page-aligned
   for 16 KiB devices.
+- jni/<abi>/libmonosgen-2.0.so, libmono-component-*.so, libSystem.*.so — the
+  .NET/mono native runtime the C# shell needs. These rode inside the leafavg
+  runtime AAR until the 2026-12-23 leafavg removal; with leaflegacy the sole
+  remaining Godot consumer they belong to this artifact. They are the
+  export's own intermediates (the gradle mono export produces them per ABI),
+  byte-identical to what the leafavg lane shipped for the same template pin.
 - classes.jar — empty placeholder; there is no Java plugin.
 
-The Godot runtime itself (libgodot_android/libmonosgen/GodotSharp) comes
-from the shared godot-4.5.1-mono AAR the leafavg lane already packages —
-the launcher APK carries exactly one copy.
+The Godot engine runtime itself (libgodot_android.so) still comes from the
+shared godot-4.5.1-mono AAR the leafavg lane packages — the launcher APK
+carries exactly one copy.
 """
 import argparse
 import hashlib
@@ -136,6 +142,35 @@ def main():
             raise SystemExit('missing ffi library: ' + str(ffi))
         check_elf_16k(ffi)
 
+    # The .NET/mono native runtime: the export's own per-arch intermediates.
+    # Until the 2026-12-23 leafavg removal these rode inside the leafavg
+    # runtime AAR; with leaflegacy the sole remaining Godot consumer they
+    # belong to this artifact. Byte-identical to the leafavg-shipped copies
+    # for the same Godot 4.5.1 mono template pin (verified in the removal
+    # lane: all nine arm64 hashes match exactly).
+    mono_native_names = [
+        'libmonosgen-2.0.so',
+        'libmono-component-debugger.so',
+        'libmono-component-diagnostics_tracing.so',
+        'libmono-component-hot_reload.so',
+        'libmono-component-marshal-ilgen.so',
+        'libSystem.Native.so',
+        'libSystem.Globalization.Native.so',
+        'libSystem.IO.Compression.Native.so',
+        'libSystem.Security.Cryptography.Native.Android.so',
+    ]
+    configuration = 'ExportRelease' if args.mode == 'release' else 'ExportDebug'
+    mono_natives = {}
+    for export, arch, abi in [
+            (args.phone_export, 'android-arm64', 'arm64-v8a'),
+            (args.x86_export, 'android-x64', 'x86_64')]:
+        temp_bin = export.resolve() / '.godot/mono/temp/bin' / configuration / arch
+        for name in mono_native_names:
+            candidate = temp_bin / name
+            if not candidate.is_file():
+                raise SystemExit(f'missing mono native runtime library: {candidate}')
+            mono_natives[(abi, name)] = candidate
+
     leaf_aar = out / leaf_name
     with zipfile.ZipFile(leaf_aar, 'w', zipfile.ZIP_DEFLATED) as aar:
         write_zip_bytes(aar, 'R.txt', b'')
@@ -145,6 +180,8 @@ def main():
         write_zip_file(aar, combined, 'assets/leaflegacy/leaflegacy.pck')
         for abi, ffi in [('arm64-v8a', ffi_arm64), ('x86_64', ffi_x86)]:
             write_zip_file(aar, ffi, f'jni/{abi}/libleaflegacy_ffi.so')
+        for (abi, name), candidate in sorted(mono_natives.items()):
+            write_zip_file(aar, candidate, f'jni/{abi}/{name}')
 
     sums = []
     for file in sorted(p for p in out.rglob('*') if p.is_file() and 'staging' not in p.parts):
