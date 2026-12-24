@@ -27,6 +27,8 @@ pub mod audio;
 pub mod evidence;
 pub mod frame;
 pub mod input;
+pub mod interactive_host;
+pub mod pad;
 pub mod session_host;
 pub mod visual;
 

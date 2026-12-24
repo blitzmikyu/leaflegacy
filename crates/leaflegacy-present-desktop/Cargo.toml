@@ -1,0 +1,23 @@
+[package]
+name = "leaflegacy-present-desktop"
+version = "0.1.0"
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+leaflegacy-runtime = { path = "../leaflegacy-runtime" }
+leaflegacy-present = { path = "../leaflegacy-present" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+winit = "0.30"
+softbuffer = "0.4"
+cpal = "0.15"
+gilrs = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux builds link ALSA through the user-local dev sysroot documented in
+# docs/desktop-shell.md; the x11/wayland lanes are pure-Rust (x11rb) or
+# dlopen-based and need no system dev libraries.

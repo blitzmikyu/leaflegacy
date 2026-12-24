@@ -8,6 +8,7 @@ members = [
   "crates/leaflegacy-cli",
   "crates/leaflegacy-present",
   "crates/leaflegacy-present-android",
+  "crates/leaflegacy-present-desktop",
 ]
 resolver = "3"
 

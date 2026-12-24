@@ -17,11 +17,11 @@
 //! - F2/F3 quick-save/load slot 1
 //! - periodic save flush mirroring the Godot host's 600-frame cadence
 
+use crate::audio::AudioMixer;
+use crate::frame::Frame;
+use crate::input::InputFrame;
 use crate::pad::{GamepadInput, PadSnapshot};
-use leaflegacy_present::audio::AudioMixer;
-use leaflegacy_present::frame::Frame;
-use leaflegacy_present::input::InputFrame;
-use leaflegacy_present::session_host::ENGINE_FRAME_MS;
+use crate::session_host::ENGINE_FRAME_MS;
 use leaflegacy_runtime::{LeafSession, SessionConfig};
 use leaflegacy_vm::TextOverlay;
 use std::path::PathBuf;
