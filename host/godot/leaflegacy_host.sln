@@ -1,0 +1,19 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio 2012
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "leaflegacy_host", "leaflegacy_host.csproj", "{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+	Debug|Any CPU = Debug|Any CPU
+	ExportDebug|Any CPU = ExportDebug|Any CPU
+	ExportRelease|Any CPU = ExportRelease|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.ExportDebug|Any CPU.ActiveCfg = ExportDebug|Any CPU
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.ExportDebug|Any CPU.Build.0 = ExportDebug|Any CPU
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.ExportRelease|Any CPU.ActiveCfg = ExportRelease|Any CPU
+		{B7E2A114-5A1E-4C3F-9D5C-2E8F0A1B3C4D}.ExportRelease|Any CPU.Build.0 = ExportRelease|Any CPU
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,32 @@
+; Engine configuration file.
+; Android export project for the suite-owned leaf-legacy Rust core.
+; Mirrors runtime/leaflegacy/godot-host/project.godot with mobile-oriented
+; additions; the desktop host project stays authoritative for engine logic.
+
+config_version=5
+
+[application]
+
+config/name="leaflegacy_host"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.5", "C#")
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0, 0, 0, 1)
+
+[display]
+
+window/size/viewport_width=800
+window/size/viewport_height=600
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+window/handheld/orientation=4
+
+[input_devices]
+
+pointing/emulate_touch_from_mouse=false
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
