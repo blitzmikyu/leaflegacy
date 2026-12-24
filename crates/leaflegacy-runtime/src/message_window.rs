@@ -62,6 +62,28 @@ pub const MONOLOGUE_GEOMETRY: WindowGeometry = WindowGeometry {
     main_font_size: 28,
 };
 
+/// Kusari-generation ADV bottom-window layout (GPL 鎖 msgWnd.h/msgWnd.cpp,
+/// every constant cross-verified against the retail kusari.exe binary —
+/// the verification evidence lives in docs/leaflegacy-kusari-support.md):
+/// the msgPlate text surface is 624x109 pixels blitted at viewport (36,478)
+/// — GPL msgPlate.offset (36,138) inside the window whose own offset is
+/// (0,340) — with 24px font cells. The vertical metrics are the GPL cell
+/// arithmetic: the first line top is rubiHeight+1 = 13 plate pixels, a
+/// newline at the main font size advances by font+rubiHeight = 36, so the
+/// three line tops are 13/49/85 and the third line's ink bottom lands at
+/// 85+24 = 109 = msgWndHeight exactly — three lines per page, no room for
+/// a fourth. Wrap is the cell metric against the full 624px plate width
+/// exactly as GPL MsgTypeChar computes it.
+pub const KUSARI_ADV_GEOMETRY: WindowGeometry = WindowGeometry {
+    text_left: 36.0,
+    // plate blit y 478 + first-line plate top (rubiHeight+1 = 13) = 491.
+    text_top: 491.0,
+    area_width: 624.0,
+    lines_per_page: 3,
+    line_step: 36.0,
+    main_font_size: 24,
+};
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum MsgToken {
     Glyph(char),
@@ -593,6 +615,14 @@ impl MessageWindow {
         self.line_index = 0;
         self.stopped = false;
         self.at_once = false;
+        // GPL MsgCLS ends in NameCLS(): the speaker plate clears with the
+        // text plate. Script streams re-arm the name with the next line's
+        // own <N tag, so retail narration after a speaker line never keeps
+        // the stale plate visible.
+        if !self.speaker_name.is_empty() {
+            self.speaker_name.clear();
+            self.speaker_revision += 1;
+        }
     }
 
     /// Queue a message job. `end_waits` is the text-opcode first numeric
@@ -1041,14 +1071,18 @@ impl MessageWindow {
                     self.job_cursor += 1;
                 }
                 MsgToken::NamePlate(name) => {
-                    // GPL case 'N': NameCLS() clears the plate surface, the
-                    // enclosed text prints into the nameplate at main font
-                    // size in white (the plate is a separate compositing
-                    // surface, not part of the print stream), and the plate
-                    // surface fade-in drives the visual revision. The token
-                    // carries no inline ink so the pen never advances.
+                    // GPL case 'N': NameCLS() clears the plate surface, then
+                    // the enclosed text prints into the nameplate at main
+                    // font size in white and bName arms the fade-in only
+                    // when characters actually printed (the GPL bName = TRUE
+                    // sits inside the printing loop, so an empty <N> clears
+                    // the plate without re-showing it — scripts use exactly
+                    // that form to hide the plate for narration lines). The
+                    // token carries no inline ink so the pen never advances.
+                    if self.speaker_name != name {
+                        self.speaker_revision += 1;
+                    }
                     self.speaker_name = name.clone();
-                    self.speaker_revision += 1;
                     self.visual_revision += 1;
                     self.job_cursor += 1;
                 }
@@ -2200,5 +2234,53 @@ mod tests {
         begin_overlay_job(&mut window, "aa bbbb cccc{keywait}");
         assert_eq!(pump_until_settled(&mut window, 40), PumpOutcome::Stopped);
         assert_eq!(window.plate_lines(), vec!["aa bbbb", "cccc"]);
+    }
+
+    // --- Kusari ADV presentation (gap-closure lane) -------------------------
+
+    #[test]
+    fn kusari_empty_name_tag_clears_plate_without_rearming() {
+        // GPL case 'N': bName arms inside the printing loop, so an empty
+        // <N> clears the plate and leaves it hidden — the narration-line
+        // idiom in the corpus.
+        let mut window = MessageWindow::new(KUSARI_ADV_GEOMETRY);
+        window.msg_wait = 0;
+        window.kusari_plates = true;
+        window.begin_job("<N\u{53cb}\u{5264}>first\\k", false, false, None);
+        assert_eq!(pump_until_settled(&mut window, 10), PumpOutcome::Stopped);
+        assert_eq!(window.speaker_name, "\u{53cb}\u{5264}");
+        window.pump_frame(true, &uniform_widths);
+        window.begin_job("<N>narration\\k", false, false, None);
+        assert_eq!(pump_until_settled(&mut window, 10), PumpOutcome::Stopped);
+        assert_eq!(window.speaker_name, "", "empty <N> clears the plate");
+    }
+
+    #[test]
+    fn kusari_plate_clears_with_msgcls_page_overflow() {
+        // GPL MsgCLS ends in NameCLS(): a page-overflow clear takes the
+        // speaker plate down with the text.
+        let mut window = MessageWindow::new(KUSARI_ADV_GEOMETRY);
+        window.msg_wait = 0;
+        window.kusari_plates = true;
+        window.begin_job("<N\u{53cb}\u{5264}>one\\ntwo\\nthree\\nfour", false, false, None);
+        assert_eq!(pump_until_settled(&mut window, 40), PumpOutcome::Stopped);
+        window.pump_frame(true, &uniform_widths);
+        assert_eq!(window.speaker_name, "", "page clear empties the plate per MsgCLS->NameCLS");
+    }
+
+    #[test]
+    fn kusari_geometry_positions_text_in_bottom_window() {
+        // Retail-verified layout: first line at viewport (36,491) — plate
+        // blit (36,478) plus rubi allowance 13 — 24px font, 36px line step,
+        // 624px wrap width, three lines per page. Line tops inside the
+        // plate are 13/49/85 and the third line's ink bottom lands exactly
+        // at msgWndHeight 109.
+        assert_eq!(KUSARI_ADV_GEOMETRY.text_left, 36.0);
+        assert_eq!(KUSARI_ADV_GEOMETRY.text_top, 491.0);
+        assert_eq!(KUSARI_ADV_GEOMETRY.main_font_size, 24);
+        assert_eq!(KUSARI_ADV_GEOMETRY.area_width, 624.0);
+        assert_eq!(KUSARI_ADV_GEOMETRY.lines_per_page, 3);
+        assert_eq!(KUSARI_ADV_GEOMETRY.line_step, 36.0);
+        assert_eq!(13.0 + 2.0 * 36.0 + 24.0, 109.0);
     }
 }

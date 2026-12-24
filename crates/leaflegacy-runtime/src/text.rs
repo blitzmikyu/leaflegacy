@@ -599,8 +599,6 @@ pub fn draw_window_text(
         ))
     })?;
     let font = &font_impl;
-    let scale = PxScale::from(TEXT_SCALE);
-    let scaled = font.as_scaled(scale);
     let geometry = window.geometry;
     let mut glyphs_drawn = 0u32;
     let mut retail_glyphs_drawn = 0u32;
@@ -626,9 +624,26 @@ pub fn draw_window_text(
                 retail_glyphs_drawn += 1;
             }
         } else {
-            let baseline = line_top + scaled.ascent() + 2.0;
+            // The fallback TTF scale follows the glyph's print-time font
+            // size directly: the engine family renders at font-size pixels
+            // and TEXT_SCALE is the reference rasterization size, scaling
+            // linearly (Routes glyphs are all size 28 so TEXT_SCALE itself
+            // is invariant for the byte-exact gates; Kusari's 24px main
+            // font scales proportionally, exactly like the width oracle).
+            let glyph_scale = PxScale::from(
+                TEXT_SCALE * placed.font_size as f32 / 28.0,
+            );
+            let glyph_scaled = font.as_scaled(glyph_scale);
+            let baseline = line_top + glyph_scaled.ascent() + 2.0;
             let covered = draw_fallback_glyph_colored(
-                font, &scaled, scale, frame, placed.ch, pen_x, baseline, fill_color,
+                font,
+                &glyph_scaled,
+                glyph_scale,
+                frame,
+                placed.ch,
+                pen_x,
+                baseline,
+                fill_color,
             );
             coverage_pixels += covered;
             if covered != 0 {
@@ -670,8 +685,8 @@ pub fn draw_window_text(
                 ruby_glyphs_drawn += 1;
             } else {
                 // Overlay fallback: the shared TTF at the ruby size (half the
-                // main 28px scale).
-                let ruby_scale = PxScale::from(TEXT_SCALE / 2.0);
+                // generation main font — 14px in every retail generation).
+                let ruby_scale = PxScale::from(geometry.main_font_size as f32 / 2.0);
                 let ruby_scaled = font.as_scaled(ruby_scale);
                 let baseline = ruby_top + ruby_scaled.ascent() + 2.0;
                 coverage_pixels += draw_fallback_glyph_colored(
@@ -699,6 +714,80 @@ pub fn draw_window_text(
     })
 }
 
+/// Kusari-generation speaker-plate ink (GPL 鎖 msgWnd.cpp case 'N'): the
+/// name prints into the 144x24 namePlate surface at main font size in
+/// forced white with the black outline, x-centered by the GPL byte-count
+/// approximation `(12 - cp932_bytes) * font/4`, surface top-left at
+/// viewport (0,448) — retail blits the surface at y448 under the
+/// NAMEWINDOW frame at y444. Fallback-font sessions (the current Kusari
+/// state — SYSTEMFONT.FNT is a different unimplemented format) draw with
+/// the shared TTF at the same nominal size; glyph coverage differs from
+/// the retail bitmap font but positioning and layering are retail-exact.
+/// Returns the drawn glyph count for evidence.
+pub fn draw_kusari_name_plate(
+    frame: &mut FrameBuffer,
+    window: &crate::message_window::MessageWindow,
+    font_data: &[u8],
+) -> Result<u32> {
+    if window.speaker_name.is_empty() {
+        return Ok(0);
+    }
+    let font_impl = FontRef::try_from_slice(font_data).map_err(|error| {
+        EthornellError::Parse(format!(
+            "message font is not a supported TTF/OTF font: {error}"
+        ))
+    })?;
+    let font = &font_impl;
+    let font_size = window.geometry.main_font_size;
+    let scale = PxScale::from(TEXT_SCALE * font_size as f32 / 28.0);
+    let scaled = font.as_scaled(scale);
+    // GPL x-centering: (12 - len) * (mainFontSize/2) / 2 with len counting
+    // cp932 bytes-per-character (2 for wide, 1 for ASCII). Surface x is 0
+    // in the plate; viewport x is the plate blit origin 0 plus the surface
+    // text origin x=12 offset the GPL blits use — the GPL prints into the
+    // surface at the centered x and blits the whole surface at (0,448),
+    // so the viewport position is the centered print position itself.
+    let mut byte_len = 0i32;
+    for character in window.speaker_name.chars() {
+        byte_len += if (character as u32) > 0x7F { 2 } else { 1 };
+    }
+    let mut pen_x = ((12 - byte_len) * (font_size as i32 / 2) / 2) as f32;
+    if pen_x < 0.0 {
+        pen_x = 0.0;
+    }
+    let line_top = crate::system_ui::KUSARI_NAMEPLATE_ORIGIN.1 as f32;
+    let mut drawn = 0u32;
+    for character in window.speaker_name.chars() {
+        // GPL OutputOutlineFont with useKage: a black outline pass offset
+        // one pixel down-right under the white fill — the fallback renderer
+        // approximates it with the same black pass at +1/+1, matching how
+        // the retail bitmap font's outline layer composites.
+        let baseline = line_top + scaled.ascent() + 2.0;
+        draw_fallback_glyph_colored(
+            font,
+            &scaled,
+            scale,
+            frame,
+            character,
+            pen_x + 1.0,
+            baseline + 1.0,
+            [0, 0, 0],
+        );
+        drawn += draw_fallback_glyph_colored(
+            font,
+            &scaled,
+            scale,
+            frame,
+            character,
+            pen_x,
+            baseline,
+            [255, 255, 255],
+        );
+        pen_x += advance(&scaled, character);
+    }
+    Ok(drawn)
+}
+
 /// Print-time advance width oracle matching the hybrid shaping used for
 /// rendering: retail per-glyph advances for CP932-covered original text,
 /// scaled fallback advances otherwise. Font-size changes scale linearly
@@ -717,6 +806,11 @@ pub fn hybrid_width_oracle<'a>(
     Ok(move |character: char, font_size: u32| {
         let scaled = (&font_impl).as_scaled(scale);
         let base = hybrid_advance(&scaled, character, retail_font, overlay_mode);
+        // The divisor normalizes against the 28px calibration font size —
+        // full-width advances measure as 28 at any generation, so the
+        // scaling yields exactly `font_size` per full-width cell in every
+        // generation (Kusari's 24px cells included). Generation-invariant
+        // by construction.
         base * font_size as f32 / 28.0
     })
 }

@@ -1145,15 +1145,27 @@ pub struct LeafSession {
     voice_counter: i32,
     /// Currently playing voice member (GPL voice channel is exclusive).
     voice_playing: Option<String>,
-    /// GPL saveInf noise-screen state (SETNOISESCREEN arms type/min/max
-    /// plus a wall-clock trigger time; visual noise rendering itself is
-    /// not implemented in this lane — the state is tracked so saves and
-    /// opcode semantics are correct).
-    noise_screen: Option<(i32, i32, i32)>,
+    /// The script member the voice counter was last reset for — GPL
+    /// LoadScript restarts the scriptNo/voiceCnt pair exactly once per
+    /// script load, not per instruction. Tracked by name because the
+    /// burst loop head re-runs for every instruction.
+    voice_counter_member: String,
+    /// GPL saveInf noise-screen state machine (SETNOISESCREEN arms the
+    /// min/max frame windows and the first trigger time; the raster
+    /// effects run as virtual-time bursts per graphic.cpp NoiseBlt).
+    noise_screen: Option<crate::noise::NoiseScreenState>,
+    /// Decoded noisePattern.LGF sheet bytes (RGBA, 800x12000) for the
+    /// overlay layer; None when the member is absent or undecodable —
+    /// the roll/wave layers still apply, matching a loadLGF miss.
+    noise_pattern: Option<Vec<u8>>,
     /// GPL saveChapterTitle bookkeeping (SETCHAPTER string payload, CP932).
     chapter_title: String,
     /// GPL SetRoomNo room/location tracking pair.
     room: (i32, i32),
+    /// Kusari-generation ADV window chrome (GPL msgWnd parts out of
+    /// GPARTS.PAK). Loaded lazily at open for Kusari sessions; empty in
+    /// Routes sessions where the sys-family chrome is authoritative.
+    kusari_chrome: Option<crate::system_ui::KusariWindowChrome>,
 }
 
 /// GPL saveMessage: the slot preview is the current message's first text,
@@ -1252,8 +1264,31 @@ impl LeafSession {
         let widths = WidthOracle::new(&font_data, retail_font.clone(), false)?;
         let widths_overlay = WidthOracle::new(&font_data, retail_font.clone(), true)?;
 
+        let kusari_chrome = if profile == leaflegacy_formats::SdtProfile::Kusari {
+            Some(crate::system_ui::KusariWindowChrome::load(&mut resources))
+        } else {
+            None
+        };
+        let noise_pattern = if profile == leaflegacy_formats::SdtProfile::Kusari {
+            crate::assets::read_image(&mut resources, "GPARTS.PAK", "NOISEPATTERN.LGF")
+                .ok()
+                .map(|image| image.image.rgba)
+        } else {
+            None
+        };
         let scene = SceneState::default();
-        let mut window = MessageWindow::new(MONOLOGUE_GEOMETRY);
+        // Generation geometry: retail Routes is NVL-style full-screen text
+        // (the monologue constants, empirically capture-matched); retail
+        // Kusari is the ADV bottom window — GPL 鎖 msgWnd geometry
+        // cross-verified against the retail binary (push-immediate scan:
+        // plate 624x109 at viewport (36,478), font 24, nameplate 144x24 at
+        // y444/448). The window struct fields are engine-invariant; only
+        // the constants differ.
+        let geometry = match profile {
+            leaflegacy_formats::SdtProfile::KcapRoutes => MONOLOGUE_GEOMETRY,
+            leaflegacy_formats::SdtProfile::Kusari => crate::message_window::KUSARI_ADV_GEOMETRY,
+        };
+        let mut window = MessageWindow::new(geometry);
         window.msg_wait = config.msg_wait.min(3);
         window.kusari_plates = profile == leaflegacy_formats::SdtProfile::Kusari;
 
@@ -1308,9 +1343,12 @@ impl LeafSession {
             profile,
             voice_counter: 0,
             voice_playing: None,
+            voice_counter_member: String::new(),
             noise_screen: None,
+            noise_pattern,
             chapter_title: String::new(),
             room: (0, 0),
+            kusari_chrome,
         })
     }
 
@@ -1945,11 +1983,30 @@ impl LeafSession {
         self.audio.commands_peek()
     }
 
-    /// Read an audio member's bytes for host playback: BGM members come
-    /// from BGM.PAK, SE members from UEB.PAK. The host caches what it
-    /// needs; bytes are exact retail assets.
+    /// Read an audio member's bytes for host playback. Archive routing is
+    /// generation-aware: Routes reads BGM members from BGM.PAK and SE from
+    /// UEB.PAK; the Kusari/Aruruu LAC generation reads music from
+    /// BGMFILE.PAK, SE from SOUNDDS.PAK, and the per-line voice members
+    /// (the `%05d_%03d_%03d.ogg` GPL voice naming) from VOICE.PAK. The
+    /// host caches what it needs; bytes are exact retail assets.
     pub fn audio_member_bytes(&mut self, member: &str) -> Result<Vec<u8>> {
-        let archive = if member.to_ascii_uppercase().starts_with("BGM_") {
+        let upper = member.to_ascii_uppercase();
+        let archive = if self.profile == leaflegacy_formats::SdtProfile::Kusari {
+            if upper.starts_with("BGM_") {
+                "BGMFILE.PAK"
+            } else if member.len() >= 13
+                && member.as_bytes()[5] == b'_'
+                && member.as_bytes()[9] == b'_'
+                && member.bytes().take(5).all(|byte| byte.is_ascii_digit())
+            {
+                // GPL voice filename shape NNNNN_NNN_NNN.ogg — the V-family
+                // voice system resolves out of VOICE.PAK. The digit check
+                // keeps colliding SE names out of the voice archive.
+                "VOICE.PAK"
+            } else {
+                "SOUNDDS.PAK"
+            }
+        } else if upper.starts_with("BGM_") {
             "BGM.PAK"
         } else {
             "UEB.PAK"
@@ -2091,20 +2148,21 @@ impl LeafSession {
                 // approximation.
             }
             ESC_SETNOISESCREEN => {
-                // GPL EOprSetNoiseScreen: param0 type (0 clears, else a
-                // randomized 1-7 noise type — the RNG draw itself is part
-                // of retail behavior, modeled here as a deterministic
-                // type-cycle since the headless RNG is seeded), param1/2
-                // min/max frame windows. Visual noise rendering is NOT
-                // implemented in this lane; the state is tracked so opcode
-                // sequencing and save state stay correct.
+                // GPL EOprSetNoiseScreen: param0 nonzero arms the noise
+                // system (retail draws the type through the CRT rand stream
+                // at trigger time — the state machine here does the same);
+                // param1/2 are the min/max frame windows; zero clears.
                 let noise_type = value(0);
                 if noise_type == 0 {
                     self.noise_screen = None;
                 } else {
                     let min_frames = if value(1) == -1 { 1200 } else { value(1) };
                     let max_frames = if value(2) == -1 { 1800 } else { value(2) };
-                    self.noise_screen = Some((noise_type, min_frames, max_frames));
+                    self.noise_screen = Some(crate::noise::NoiseScreenState::arm(
+                        self.virtual_ms,
+                        min_frames,
+                        max_frames,
+                    ));
                 }
             }
             ESC_GETITEM => {
@@ -2304,25 +2362,15 @@ impl LeafSession {
             self.scenario_flags.enter_member(self.vm.current_member());
             // GPL soundDS::SetVoiceNo call inside LoadScript: scriptNo =
             // atoi(filename), voiceCnt = 0 — the voice filename pair
-            // restarts at every script load in the Kusari generation.
+            // restarts at every script load in the Kusari generation,
+            // exactly once per member change (the burst loop re-enters
+            // this point for every instruction).
             if self.profile == leaflegacy_formats::SdtProfile::Kusari {
-                let stem = self
-                    .vm
-                    .current_member()
-                    .split('.')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start_matches('0')
-                    .to_string();
-                let number: i32 = if stem.is_empty() {
-                    0
-                } else {
-                    stem.parse().unwrap_or(0)
-                };
-                // GPL uses atoi on the zero-padded name; leading zeros
-                // parse away naturally, so the numeric stem is exact.
-                let _ = number;
-                self.voice_counter = 0;
+                let member = self.vm.current_member().to_string();
+                if member != self.voice_counter_member {
+                    self.voice_counter_member = member;
+                    self.voice_counter = 0;
+                }
             }
             match instruction.opcode {
                 // WAIT ticks / TWAIT milliseconds: GPL WaitCounter counts
@@ -2593,7 +2641,16 @@ impl LeafSession {
         // mutations, so they bypass the revision-keyed caches exactly like
         // background transitions do.
         let fades_active = self.scene.character_fade_active(self.virtual_ms);
-        let animated = transition_active || fades_active;
+        // Noise bursts re-raster every frame while active — cache-bypass
+        // exactly like transitions/character fades. The state machine polls
+        // here (before the cache check) so burst entry/exit transitions
+        // themselves re-render rather than serving a stale cached frame.
+        let noise_active = if let Some(noise) = self.noise_screen.as_mut() {
+            noise.poll(self.virtual_ms) && noise.active_type != 0
+        } else {
+            false
+        };
+        let animated = transition_active || fades_active || noise_active;
         let key = (
             self.scene_revision,
             self.window.visual_revision,
@@ -2623,6 +2680,16 @@ impl LeafSession {
                 }
             }
         };
+        // GPL NoiseBlt: the horror noise-screen raster mangles the canvas
+        // underneath the message window — the effects apply after scene
+        // compositing and before all text/chrome layers. The state machine
+        // polled above the cache check; the raster applies only while a
+        // burst is active.
+        if noise_active {
+            if let Some(noise) = self.noise_screen.as_mut() {
+                noise.apply(&mut frame, self.noise_pattern.as_deref(), self.virtual_ms);
+            }
+        }
         let message_report = if transition_active {
             // GPL g_disp sets sysInf.bShowMsgwin = off for the whole blocking
             // poll: the message window (plate, text, keywait chrome) vanishes
@@ -2639,14 +2706,36 @@ impl LeafSession {
                 keywait_point: None,
             }
         } else {
-            draw_window_text(
+            // GPL BltMessage compositing order for the Kusari ADV window:
+            // frame strip + base parts + name frame first, then the plate
+            // ink over them (retail alpha-blends the prepared msgPlate
+            // surface over the frame), then the nameplate ink and the wait
+            // cursor. The GPL session alpha fade is device-input polish
+            // outside this lane's scope — the window renders at rest alpha.
+            if let Some(chrome) = &self.kusari_chrome {
+                crate::system_ui::draw_kusari_window_frame(
+                    &mut frame,
+                    chrome,
+                    !self.window.speaker_name.is_empty(),
+                );
+            }
+            let report = draw_window_text(
                 &mut frame,
                 &self.window,
                 &self.font_data,
                 self.retail_font.as_deref(),
                 self.ruby_font.as_deref(),
                 self.overlay_mode,
-            )?
+            )?;
+            if let Some(chrome) = &self.kusari_chrome {
+                // Nameplate ink (GPL case 'N' surface content) draws over
+                // the name frame whenever a speaker is armed.
+                crate::text::draw_kusari_name_plate(&mut frame, &self.window, &self.font_data)?;
+                if report.stopped {
+                    crate::system_ui::draw_kusari_wait_cursor(&mut frame, chrome);
+                }
+            }
+            report
         };
         let system_report = draw_system_chrome(
             &mut frame,

@@ -408,26 +408,75 @@ behavioral drift relevant to a future execution lane:
 
 ## 7. Honest gaps — what blocks full Kusari runtime execution
 
-Ordered by severity for a future execution lane:
+Updated 2026-12-24 by the presentation-gap closure lane: items 2, 4, and 7
+are now CLOSED (evidence below); the residual list follows. Original lane-
+baseline list preserved in git history.
 
-1. **Container generation**: Kusari ships LAC-master + inner-pack containers
-   with the zero-filled LZSS ring (parse support implemented in this lane for
-   extraction); the runtime archive layer only consumes KCAPv2 today. LGF
-   images, not retail BMP/BJR — a different image decode lane.
-2. **The V-family voice system** — 15k+ opcode uses means no scene plays
-   correctly without it, but it's mechanically simple (member naming +
-   playback + skip gates).
-3. **The adventure-game layer**: GETITEM item menu UI, SETROOM tracking,
-   SETCHAPTER save metadata. Kusari is part-VN part-adventure; skipping
-   these breaks progression.
-4. **Noise-screen effects** (131 uses) — atmosphere-critical in this title.
-5. **XviD AVI playback** — 28 SETMOVIE uses plus the documented XviD fourcc;
-   no video support exists in the leaf-legacy runtime at all yet.
-6. **Generation-drift semantics** in shared opcodes (§5) — execution must be
-   profile-aware, not just parsing: WAITFRAME interruption, SETSHAKE timing,
-   `_CHR_DIRECT` values, widened ESC_C/SETCHAR parameter semantics.
-7. **`<N` speaker-plate rendering** in the message engine.
-8. Unknown: whether retail Kusari binary behavior diverges from the GPL
+**Closed in the gap-closure lane:**
+
+- **Bottom-window ADV presentation** (was the documented execution-lane
+  gap): implemented per the GPL 鎖 msgWnd.cpp geometry with every constant
+  cross-verified against retail kusari.exe push immediates — the plate is
+  624x109 at viewport (36,478) [push 624 at file 0x161d2/0x175f2, push imm8
+  109 at 0x175e4, the imm32 340 offset at 0x17609 inside the init function,
+  plate-local (36,138)], 24px font cells [createColorBuf push imm8 24 at
+  0x17637], nameplate 144x24 at y444/448 [push 444 at 0x16110, push 448 at
+  0x16138, push 144 at 0x1763b — each exactly one hit in the binary], screen
+  800x600. Line tops 13/49/85 with the third line's ink bottom landing
+  exactly on msgWndHeight 109. Chrome composites from the real GPARTS.PAK
+  members: TEXTWINDOW.LGF 678x140 at (10,456), MSGWNDBASE01/02/03 at
+  (0,340)/(686,340)/(0,582), NAMEWINDOW.LGF 192x32 at (0,444) gated on the
+  GPL bName armed state, MSGCURSOR row-0 wait arrow at (624,546) while
+  stopped.
+- **V-family voice consumption end-to-end** (was gap 2): the host-side
+  wiring is complete — voice_start/voice_stop drain rows consume through
+  leaflegacy-present's mixer voice channel with generation-aware archive
+  resolution (VOICE.PAK for the `%05d_%03d_%03d.ogg` naming, BGMFILE/SOUNDDS
+  for music/SE). The lane also fixed a real 0126-series execution defect:
+  the voice counter reset unconditionally at every burst-loop instruction
+  rather than per script load, so every voice in every scene replayed
+  member `NNNNN_000_*`. Boot validation: 37/37 VV opcodes in the first
+  64 advances produce correctly-sequenced members 01010_000..036 with the
+  alternating character channels 006/008, zero decode failures.
+- **`<N` plate rendering** (was gap 7): the name prints into the plate at
+  main font size in forced white with the black outline, x-centered by the
+  GPL byte-count approximation `(12 - cp932_bytes) * font/4` at viewport
+  (0,448). GPL NameCLS semantics implemented: the plate clears on empty
+  `<N>` tags and on every MsgCLS (page overflow/message clear), and the
+  frame hides for narration lines.
+- **Noise-screen visuals** (was gap 4): graphic.cpp NoiseBlt implemented —
+  virtual-time state machine (arm at SETNOISESCREEN with min/max frame
+  windows, 200ms bursts, randomized re-arming), all three raster layers
+  (bit-2 vertical roll 700*step px, bit-4 horizontal wave bands with the
+  powf offset curve, the noisePattern.LGF 20-frame overlay), MSVCRT-shape
+  deterministic LCG replacing the irreproducible retail CRT rand stream.
+
+**Residual gaps (honest):**
+
+1. **The adventure-game layer**: GETITEM item menu UI absent — the opcode
+   falls through rather than blocking (the always-cancel path); item/room
+   investigation progression will diverge in the room-exploration scenes.
+   SETROOM/SETCHAPTER state bookkeeping exists.
+2. **XviD AVI playback** — 28 SETMOVIE uses plus the documented XviD
+   fourcc; no video support exists in the leaf-legacy runtime at all yet.
+3. **Generation-drift semantics** in shared opcodes (§5) — WAITFRAME
+   click-interruption drift not yet profile-gated, SETSHAKE pump-vs-wall
+   drift washes out in virtual-frame quantization, ESC_C/SETCHAR widened
+   params 8/9 parsed-not-applied.
+4. **Retail bitmap fonts absent in Kusari** — no FNT.PAK; SYSTEMFONT.FNT/
+   MAINFONT.FNT in GPARTS.PAK are a different fixed-size bitmap format
+   (the GPL fontMain/fontSystem layout — glyph cells at exact pixel size
+   behind the CP932 lead/trail indexing) not yet decoded. All text renders
+   through the fallback TTF at correct positions; glyph shapes differ from
+   retail.
+5. Polish layers documented but not implemented: the window alpha fade-in/
+   out animation, the wait-cursor row animation (row-0 resting frame only),
+   the msgBtn system buttons (save/load/config/autoskip/skip/backlog —
+   their input surface is the host interactive layer's, and the Godot-host
+   button chrome never existed in the Routes generation either), the
+   noise-wave powf curve uses f32 math where retail uses libm powf (bit
+   differences invisible at the effect's amplitude).
+6. Unknown: whether retail Kusari binary behavior diverges from the GPL
    mirror anywhere else — the table is proven, handler semantics are GPL-
    informed and would need retail behavioral validation per the usual tier
    discipline.

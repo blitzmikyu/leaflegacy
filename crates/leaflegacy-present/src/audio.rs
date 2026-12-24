@@ -212,6 +212,11 @@ pub struct AudioMixer {
     pub se_starts: u32,
     pub se_stops: u32,
     pub se_volume_writes: u32,
+    /// Voice-channel playback counters — the voice rows are a documented
+    /// superset over the Godot host surface, so the evidence keys are new
+    /// rather than oracle-compared.
+    pub voice_starts: u32,
+    pub voice_stops: u32,
     pub decode_failures: u32,
     pub members_loaded: Vec<String>,
     pub event_log: Vec<AudioEvent>,
@@ -241,6 +246,8 @@ impl AudioMixer {
             se_starts: 0,
             se_stops: 0,
             se_volume_writes: 0,
+            voice_starts: 0,
+            voice_stops: 0,
             decode_failures: 0,
             members_loaded: Vec::new(),
             event_log: Vec::new(),
@@ -475,6 +482,7 @@ impl AudioMixer {
         reader: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) {
         let Some(pcm) = self.decode_cached(member, true, reader) else {
+            self.log("voice_decode_miss", member);
             return;
         };
         let ratio = (volume.clamp(0, 255) as f32) / 255.0;
@@ -485,13 +493,18 @@ impl AudioMixer {
             volume: ratio,
         });
         self.voice_fade_frames = None;
+        self.voice_starts += 1;
+        self.log("voice_start", member);
     }
 
     fn stop_voice(&mut self, fade_frames: i32) {
         // The fade_frames parameter exists in the drain protocol for the
         // retail voice-ducking choreography; spike scope stops directly
         // and records the request for the evidence surface.
-        self.voice = None;
+        if self.voice.take().is_some() {
+            self.voice_stops += 1;
+            self.log("voice_stop", &format!("fade{fade_frames}"));
+        }
         self.voice_fade_frames = Some(fade_frames);
     }
 
@@ -687,7 +700,8 @@ impl AudioMixer {
     }
 
     /// Evidence snapshot with the same key shape as AudioSink.cs's
-    /// Evidence() — the oracle comparison is keyed on it.
+    /// Evidence() — the oracle comparison is keyed on it. Voice counters
+    /// are additive keys the oracle ignores (documented superset).
     pub fn evidence(&self) -> serde_json::Value {
         serde_json::json!({
             "music_starts": self.music_starts,
@@ -697,6 +711,8 @@ impl AudioMixer {
             "se_starts": self.se_starts,
             "se_stops": self.se_stops,
             "se_volume_writes": self.se_volume_writes,
+            "voice_starts": self.voice_starts,
+            "voice_stops": self.voice_stops,
             "decode_failures": self.decode_failures,
             "members_loaded": self.members_loaded,
             "loop_chains": self.loop_chains,

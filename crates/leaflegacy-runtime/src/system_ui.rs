@@ -125,6 +125,148 @@ impl SystemImages {
     }
 }
 
+/// Kusari-generation ADV window chrome (GPL 鎖 msgWnd.cpp InitMessageParts /
+/// BltMessage, constants cross-verified against the retail kusari.exe
+/// binary's push immediates). Everything is 32bpp LGF out of GPARTS.PAK;
+/// the plate text surface itself is alpha-premultiplied-free per-pixel
+/// alpha exactly like every other LGF, so compositing is the standard
+/// alpha blend.
+pub struct KusariWindowChrome {
+    pub frame: RoutedImage,
+    pub base1: RoutedImage,
+    pub base2: RoutedImage,
+    pub base3: RoutedImage,
+    pub name_frame: RoutedImage,
+    pub cursor: RoutedImage,
+}
+
+impl KusariWindowChrome {
+    /// Load the GPL window parts. Every part is optional exactly like the
+    /// GPL loadLGF miss path — a missing member degrades that part to
+    /// nothing rather than failing the session.
+    pub fn load(resources: &mut LeafResources) -> Self {
+        let mut part = |member: &str| {
+            crate::assets::read_image(resources, "GPARTS.PAK", member)
+                .unwrap_or_else(|_| blank_part())
+        };
+        Self {
+            frame: part("TEXTWINDOW.LGF"),
+            base1: part("MSGWNDBASE01.LGF"),
+            base2: part("MSGWNDBASE02.LGF"),
+            base3: part("MSGWNDBASE03.LGF"),
+            name_frame: part("NAMEWINDOW.LGF"),
+            cursor: part("MSGCURSOR.LGF"),
+        }
+    }
+
+    /// Whether the core pieces exist (evidence honesty, same contract as
+    /// SystemImages::chromeless).
+    pub fn present(&self) -> bool {
+        !self.frame.member_name.is_empty()
+    }
+}
+
+fn blank_part() -> RoutedImage {
+    RoutedImage {
+        archive_name: String::new(),
+        member_name: String::new(),
+        image: leaflegacy_formats::LeafBmpImage {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 0],
+            bits_per_pixel: 32,
+            bottom_up: false,
+            position: None,
+            backing_size: None,
+            alpha_plane: false,
+        },
+    }
+}
+
+// GPL BltMessage compositing geometry (retail-binary-verified):
+//   msgFrame  TEXTWINDOW.LGF 678x140 at (offset.x+10, offset.y+116) = (10,456)
+//   msgBase[0] MSGWNDBASE01 at (offset.x+0,   offset.y+0)   = (0,340)
+//   msgBase[1] MSGWNDBASE02 at (offset.x+686, offset.y+0)   = (686,340)
+//   msgBase[2] MSGWNDBASE03 at (offset.x+0,   offset.y+242) = (0,582)
+//   nameFrame  NAMEWINDOW.LGF at (0,444); namePlate surface at (0,448)
+//   wait cursor: msgCursor sheet, 48px frames, at (offset.x+624, offset.y+206)
+//     = (624,546) — the resting position; the auto-read/skip variant rows
+//     are evidence-documented but out of this lane's scope.
+pub const KUSARI_FRAME_ORIGIN: (i32, i32) = (10, 456);
+pub const KUSARI_BASE_OFFSETS: [(i32, i32); 3] = [(0, 340), (686, 340), (0, 582)];
+pub const KUSARI_NAMEFRAME_ORIGIN: (i32, i32) = (0, 444);
+pub const KUSARI_NAMEPLATE_ORIGIN: (i32, i32) = (0, 448);
+pub const KUSARI_NAMEPLATE_TEXT_ORIGIN: (i32, i32) = (12, 448);
+pub const KUSARI_CURSOR_ORIGIN: (i32, i32) = (624, 546);
+
+fn draw_image_whole(frame: &mut FrameBuffer, image: &RoutedImage, dest_x: i32, dest_y: i32) {
+    for y in 0..image.image.height as i32 {
+        for x in 0..image.image.width as i32 {
+            if let Some(pixel) = image.image.pixel(x as u32, y as u32) {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                frame.blend_pixel(dest_x + x, dest_y + y, pixel);
+            }
+        }
+    }
+}
+
+/// GPL BltMessage chrome layer for the Kusari generation: frame strip,
+/// base parts, and the name-frame — drawn UNDER the plate ink (the plate
+/// text draws after this in composite order, matching the GPL blit order
+/// where msgPlate is alpha-blended over the frame). The caller draws this
+/// before text and the name plate after text. `speaker_armed` is the GPL
+/// bName state: the name frame/plate alpha-fades out when no speaker is
+/// armed (narration lines) — the fade itself is retail polish outside
+/// this lane, so the frame keys visibility directly on the armed state.
+pub fn draw_kusari_window_frame(
+    frame: &mut FrameBuffer,
+    chrome: &KusariWindowChrome,
+    speaker_armed: bool,
+) {
+    if !chrome.present() {
+        return;
+    }
+    draw_image_whole(frame, &chrome.frame, KUSARI_FRAME_ORIGIN.0, KUSARI_FRAME_ORIGIN.1);
+    draw_image_whole(frame, &chrome.base1, KUSARI_BASE_OFFSETS[0].0, KUSARI_BASE_OFFSETS[0].1);
+    draw_image_whole(frame, &chrome.base2, KUSARI_BASE_OFFSETS[1].0, KUSARI_BASE_OFFSETS[1].1);
+    draw_image_whole(frame, &chrome.base3, KUSARI_BASE_OFFSETS[2].0, KUSARI_BASE_OFFSETS[2].1);
+    if speaker_armed {
+        draw_image_whole(
+            frame,
+            &chrome.name_frame,
+            KUSARI_NAMEFRAME_ORIGIN.0,
+            KUSARI_NAMEFRAME_ORIGIN.1,
+        );
+    }
+}
+
+/// The animated wait cursor (GPL msgCursor sheet rows, 48px tall frames):
+/// the row selects by time in the retail engine; this lane draws the
+/// resting row-0 arrow plus the small underline strip (rows 0 and the
+/// animated row selection is future calibration work — documented in the
+/// lane evidence). Drawn only while the window holds at a stop.
+pub fn draw_kusari_wait_cursor(frame: &mut FrameBuffer, chrome: &KusariWindowChrome) {
+    if !chrome.present() || chrome.cursor.member_name.is_empty() {
+        return;
+    }
+    // msgCursor sheet: 48 wide, 142 tall total; GPL draws rows 0..48 at
+    // (624,546) — the row-0 resting arrow — plus the highlight strip rows
+    // 48..62 alpha-pulsed. Lane scope: the resting arrow only.
+    let sheet = &chrome.cursor;
+    for y in 0..48i32.min(sheet.image.height as i32) {
+        for x in 0..48i32.min(sheet.image.width as i32) {
+            if let Some(pixel) = sheet.image.pixel(x as u32, y as u32) {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                frame.blend_pixel(KUSARI_CURSOR_ORIGIN.0 + x, KUSARI_CURSOR_ORIGIN.1 + y, pixel);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemDrawReport {
     pub strip_member: String,
