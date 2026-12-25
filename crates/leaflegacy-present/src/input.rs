@@ -24,7 +24,9 @@ pub struct InputFrame {
     /// single-finger tap — the sources differ per platform but they all
     /// mean the retail advance click.
     pub accept_edge: bool,
-    /// Cancel edge (escape / pad cancel / two-finger tap on Android).
+    /// Cancel edge (escape / pad cancel on Android). The two-finger tap
+    /// is NOT a cancel — it is the backlog edge per the touch.rs gesture
+    /// map; cancel inside the backlog closes it through the modal routing.
     pub cancel_edge: bool,
     /// Direction edges for backlog scroll and choice navigation.
     pub up_edge: bool,
@@ -35,11 +37,13 @@ pub struct InputFrame {
     /// Edge-toggle of the already-read skip mode (GPL ID_READSKIP):
     /// F5 on keyboard, pad select edge.
     pub read_skip_edge: bool,
-    /// F1 backlog open/close edge, or pad equivalent.
+    /// F1 backlog open/close edge, pad Y/L1, or the two-finger tap on
+    /// Android (the touch.rs gesture map).
     pub backlog_edge: bool,
-    /// System-menu open edge: right-click in the retail binding, or the
-    /// pad menu button per platform. Opens/closes the engine-modal
-    /// system screens (save/load/sidebar-option).
+    /// System-menu open edge: right-click in the retail binding, the
+    /// pad menu button, or the two-finger double-tap on Android.
+    /// Opens/closes the engine-modal system screens
+    /// (save/load/sidebar-option).
     pub menu_edge: bool,
     /// F2/F3 quicksave/quickload edges.
     pub save_edge: bool,

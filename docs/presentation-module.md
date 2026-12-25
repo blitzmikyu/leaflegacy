@@ -126,14 +126,23 @@ map onto `InputFrame`:
 
 | Platform source | InputFrame field |
 |---|---|
-| tap / confirm button / enter / left-click | accept_edge |
-| escape / pad cancel / two-finger tap | cancel_edge |
+| tap / confirm button / enter / left-click | accept_edge (pointer click) |
+| escape / pad cancel | cancel_edge |
 | ctrl held / pad R1-L2 | ctrl_skip_held |
 | F5 / pad select | read_skip_edge |
-| F1 | backlog_edge |
+| F1 / pad Y-L1 / two-finger tap | backlog_edge |
+| two-finger double-tap / pad Start / right-click | menu_edge |
+| two-finger vertical drag | up_edge/down_edge (wheel notches) |
 | F2/F3 | save_edge/load_edge |
 | dpad/stick directions | up_edge/down_edge |
 | mouse/touch position mapped through the scale rect | pointer |
+
+The touch-gesture rows are the 2026-12-24 gesture-alignment lane contract
+implemented in `touch.rs` — the platform-neutral recognizer the Android
+activity forwards raw multi-touch observations into. See the touch.rs
+module docs for the full gesture map, the deferred double-tap resolution
+design, and the conservative rejections (no long-press skip, no
+single-finger double-tap).
 
 The gamepad-compat knowledge from GamepadInput.cs (emulator source-bits
 quirk, hasKeys fallback — the AGENTS.md compat class) transfers to the
