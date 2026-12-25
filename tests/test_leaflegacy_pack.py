@@ -543,6 +543,55 @@ class LeafLegacyPackTests(unittest.TestCase):
             self.assertFalse(validation['ok'])
             self.assertTrue(any('duplicate member path' in error for error in validation['errors']), validation)
 
+    @staticmethod
+    def comic99_engine_row(tail, row_index=3, row_offset=118):
+        return {
+            'id': 'comic99-row', 'game': 'comic-party-1999', 'script': 'asa',
+            'kind': 'message', 'locator': 'row:3', 'raw_text': 'secret',
+            'source': 'source text',
+            'engine': {
+                'archive': 'event.pak', 'member': 'ASA.MES', 'container': 'mes',
+                'row_index': row_index, 'row_offset': row_offset,
+                'voice_file': 'asa05001.wav' if len(tail) > 1 else '',
+                'tail_hex': tail.hex(),
+            },
+        }
+
+    def test_comic99_key_preserves_voice_tail_byte_exact(self):
+        # C8 voice-tail preservation (production-wave runbook post-production
+        # note): substitution rebuilds must reconstruct rows as translated-text
+        # + original-voice-bytes, so the translation-invariant tail rides the
+        # overlay key byte-exact.
+        voice = b'asa05001.wav\x00'
+        key = lp.compact_engine_key(
+            'comic-party-1999', {'id': 'comic99-row'},
+            self.comic99_engine_row(voice))
+        self.assertEqual(key.get('voice_tail_hex'), voice.hex())
+        self.assertEqual(bytes.fromhex(key['voice_tail_hex']), voice)
+        unvoiced = lp.compact_engine_key(
+            'comic-party-1999', {'id': 'comic99-row'},
+            self.comic99_engine_row(b'\x00'))
+        self.assertEqual(unvoiced.get('voice_tail_hex'), '00')
+
+    def test_comic99_key_rejects_missing_or_malformed_voice_tail(self):
+        row = self.comic99_engine_row(b'asa05001.wav\x00')
+        del row['engine']['tail_hex']
+        with self.assertRaises(ValueError):
+            lp.compact_engine_key('comic-party-1999', {'id': 'comic99-row'}, row)
+        row = self.comic99_engine_row(b'asa05001.wav')  # no NUL terminator
+        with self.assertRaises(ValueError):
+            lp.compact_engine_key('comic-party-1999', {'id': 'comic99-row'}, row)
+
+    def test_comic99_overlay_rows_carry_voice_tail_into_payload(self):
+        merged = [{
+            'id': 'comic99-row', 'script': 'asa', 'locator': 'row:3',
+            'source': 'source text', 'machine': 'Translated text',
+        }]
+        engine = {'comic99-row': self.comic99_engine_row(b'asa05001.wav\x00')}
+        rows, stats = lp.build_overlay_rows('comic-party-1999', merged, engine)
+        self.assertEqual(len(rows), 1, stats)
+        self.assertEqual(rows[0]['key'].get('voice_tail_hex'), b'asa05001.wav\x00'.hex())
+
 
 if __name__ == '__main__':
     unittest.main()

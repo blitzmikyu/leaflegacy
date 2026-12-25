@@ -364,6 +364,24 @@ def compact_engine_key(game: str, row: dict, engine_row: dict) -> dict:
             'row_index': integer('row_index'),
             'row_offset': integer('row_offset'),
         })
+        # C8 voice-tail preservation (production-wave-runbook post-production
+        # note): MES rows embed the voice.pak member name as a second
+        # NUL-terminated string immediately after the text bytes. The tail is
+        # translation-invariant — pack rows must carry it byte-exact so a
+        # substitution rebuild can reconstruct the row as translated-text +
+        # original-voice-bytes without re-reading the source archive (and as a
+        # pack-side integrity cross-check when it does). The extraction lane
+        # records the exact post-text bytes as engine.tail_hex (the voice
+        # string including its NUL terminator; a lone NUL for unvoiced rows).
+        tail_hex = engine.get('tail_hex')
+        if not isinstance(tail_hex, str) or not tail_hex or len(tail_hex) % 2:
+            raise ValueError(f'{row.get("id")}: engine.tail_hex is missing or malformed')
+        if not re.fullmatch(r'[0-9a-f]+', tail_hex):
+            raise ValueError(f'{row.get("id")}: engine.tail_hex is not lowercase hex')
+        tail_bytes = bytes.fromhex(tail_hex)
+        if not tail_bytes.endswith(b'\x00'):
+            raise ValueError(f'{row.get("id")}: engine.tail_hex does not end at the voice-string NUL')
+        key['voice_tail_hex'] = tail_hex
     elif game == 'comic-party-dce':
         key.update({
             'segment': integer('segment'),
@@ -982,6 +1000,18 @@ def validate_text_payload(path: Path, manifest: dict, errors: list[str], warning
                 value = key.get(field)
                 if not isinstance(value, int) or value < 0:
                     errors.append(f'text row {line_number} key.{field} is missing or invalid for {profile}')
+                    key_valid = False
+            if profile == 'pak1-comic99':
+                # C8 voice-tail preservation: the translation-invariant voice
+                # string must ride the key byte-exact so substitution rebuilds
+                # produce translated-text + original-voice-bytes rows.
+                tail_hex = key.get('voice_tail_hex')
+                if (not isinstance(tail_hex, str) or not tail_hex or len(tail_hex) % 2
+                        or not re.fullmatch(r'[0-9a-f]+', tail_hex)):
+                    errors.append(f'text row {line_number} key.voice_tail_hex is missing or malformed for pak1-comic99')
+                    key_valid = False
+                elif not bytes.fromhex(tail_hex).endswith(b'\x00'):
+                    errors.append(f'text row {line_number} key.voice_tail_hex does not end at the voice-string NUL')
                     key_valid = False
             if key_valid:
                 key_string = canonical_key_string(key)
