@@ -194,3 +194,231 @@ pub fn cz10_frame_count(data: &[u8]) -> Result<u32> {
     }
     Ok(LittleEndian::read_u32(&data[4..8]))
 }
+
+// ---------------------------------------------------------------------------
+// Forward encoder — the inverse of the validated decoder. Written for the
+// Comic Party merge program (1999 adult cels -> DCE cz10 injection); the
+// python reference implementation in kotohako tools/comicparty_port.py is the
+// cross-validation oracle: encode/decode roundtrips must be pixel-exact
+// through BOTH implementations.
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
+/// One frame to encode: interleaved RGBA pixels plus the screen-space
+/// position pair packed into the frame-table unknown field.
+pub struct Cz10EncodeFrame<'a> {
+    pub width: u16,
+    pub height: u16,
+    pub channels: u32,
+    /// Interleaved RGBA, row-major. For 3-channel frames alpha is dropped;
+    /// for 1-channel frames only red is used.
+    pub rgba: &'a [u8],
+    /// Screen position (x, y) packed into the frame table as two u16s.
+    pub position: (u16, u16),
+}
+
+fn interleaved_to_planar(frame: &Cz10EncodeFrame) -> Vec<u8> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let channels = frame.channels as usize;
+    let mut planar = vec![0u8; width * channels * height];
+    for y in 0..height {
+        let row_base = y * width * channels;
+        for x in 0..width {
+            let src = (y * width + x) * 4;
+            let red = frame.rgba[src];
+            let green = frame.rgba[src + 1];
+            let blue = frame.rgba[src + 2];
+            let alpha = frame.rgba[src + 3];
+            planar[row_base + x] = blue;
+            if channels >= 2 {
+                planar[row_base + width + x] = green;
+            }
+            if channels >= 3 {
+                planar[row_base + width * 2 + x] = red;
+            }
+            if channels == 4 {
+                planar[row_base + width * 3 + x] = alpha;
+            }
+        }
+    }
+    planar
+}
+
+fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    use std::io::Write;
+    encoder.write_all(data).expect("zlib write");
+    encoder.finish().expect("zlib finish")
+}
+
+fn encode_frame_payload(width: usize, height: usize, channels: usize, planar: &[u8]) -> Vec<u8> {
+    let stride = width * channels;
+    let mut out = Vec::new();
+    let mut last_line = vec![0u8; stride];
+    for y in 0..height {
+        let line = &planar[y * stride..(y + 1) * stride];
+        let literal = zlib_compress(line);
+        let mut hdelta = vec![0u8; stride];
+        hdelta[0] = line[0];
+        for i in 1..stride {
+            hdelta[i] = line[i - 1].wrapping_sub(line[i]);
+        }
+        let hcompressed = zlib_compress(&hdelta);
+        let vdelta: Vec<u8> = (0..stride)
+            .map(|i| last_line[i].wrapping_sub(line[i]))
+            .collect();
+        let vcompressed = zlib_compress(&vdelta);
+        // Pick the smallest encoding; raw is control 0 (no size field).
+        let mut best_control = 0u8;
+        let mut best: &[u8] = line;
+        let mut best_cost = stride + 1;
+        for (control, compressed) in [(1u8, &literal), (2, &hcompressed), (3, &vcompressed)] {
+            if compressed.len() + 3 < best_cost {
+                best_control = control;
+                best = compressed;
+                best_cost = compressed.len() + 3;
+            }
+        }
+        out.push(best_control);
+        if best_control == 0 {
+            out.extend_from_slice(best);
+        } else {
+            out.extend_from_slice(&(best.len() as u16).to_be_bytes());
+            out.extend_from_slice(best);
+        }
+        last_line = line.to_vec();
+    }
+    out
+}
+
+/// Encode frames into a CZ10 member. Frame table shape matches retail:
+/// 16-byte entries (u16 width, u16 height, u32 position-pair, u32 compressed
+/// size, u32 channels) followed by concatenated payloads in table order.
+pub fn encode_cz10(frames: &[Cz10EncodeFrame]) -> Result<Vec<u8>> {
+    if frames.is_empty() {
+        return parse_error("cannot encode an empty cz10 member");
+    }
+    let mut table = Vec::with_capacity(frames.len() * 16);
+    let mut payloads = Vec::new();
+    for frame in frames {
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        let channels = frame.channels as usize;
+        let expected = width * height * 4;
+        if frame.rgba.len() != expected {
+            return parse_error(format!(
+                "frame rgba length {} != {expected} for {}x{}",
+                frame.rgba.len(),
+                frame.width,
+                frame.height
+            ));
+        }
+        if !(1..=4).contains(&channels) {
+            return parse_error(format!("unsupported encode channel count {channels}"));
+        }
+        let planar = interleaved_to_planar(frame);
+        let payload = encode_frame_payload(width, height, channels, &planar);
+        table.extend_from_slice(&frame.width.to_le_bytes());
+        table.extend_from_slice(&frame.height.to_le_bytes());
+        let position_pair = u32::from(frame.position.0) | (u32::from(frame.position.1) << 16);
+        table.extend_from_slice(&position_pair.to_le_bytes());
+        table.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        table.extend_from_slice(&frame.channels.to_le_bytes());
+        payloads.push(payload);
+    }
+    let mut out = Vec::with_capacity(8 + table.len() + payloads.iter().map(Vec::len).sum::<usize>());
+    out.extend_from_slice(CZ10_MAGIC);
+    out.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+    out.extend_from_slice(&table);
+    for payload in payloads {
+        out.extend_from_slice(&payload);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradient_frame(width: u16, height: u16) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                rgba.push((x * 255 / width.max(1) as usize) as u8);
+                rgba.push((y * 255 / height.max(1) as usize) as u8);
+                rgba.push(((x + y) % 256) as u8);
+                rgba.push(255);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn encode_roundtrip_pixel_exact() {
+        let rgba = gradient_frame(64, 48);
+        let frame = Cz10EncodeFrame {
+            width: 64,
+            height: 48,
+            channels: 4,
+            rgba: &rgba,
+            position: (0, 0),
+        };
+        let encoded = encode_cz10(&[frame]).expect("encode");
+        assert_eq!(&encoded[..4], b"cz10");
+        let decoded = decode_cz10(&encoded, None).expect("decode");
+        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.height, 48);
+        assert_eq!(decoded.channels, 4);
+        assert_eq!(decoded.rgba, rgba);
+    }
+
+    #[test]
+    fn encode_roundtrip_fullscreen_adult_cel_shape() {
+        // the adult-cel shape: 640x480 x 4 channels, opaque alpha
+        let mut rgba = vec![0u8; 640 * 480 * 4];
+        for i in 0..640 * 480 {
+            rgba[i * 4] = (i % 251) as u8;
+            rgba[i * 4 + 1] = (i % 241) as u8;
+            rgba[i * 4 + 2] = (i % 233) as u8;
+            rgba[i * 4 + 3] = 255;
+        }
+        let frame = Cz10EncodeFrame {
+            width: 640,
+            height: 480,
+            channels: 4,
+            rgba: &rgba,
+            position: (0, 0),
+        };
+        let encoded = encode_cz10(&[frame]).expect("encode");
+        let decoded = decode_cz10(&encoded, None).expect("decode");
+        assert_eq!(decoded.rgba, rgba);
+    }
+
+    #[test]
+    fn encode_roundtrip_three_channel_drops_alpha() {
+        let rgba = gradient_frame(32, 32);
+        let frame = Cz10EncodeFrame {
+            width: 32,
+            height: 32,
+            channels: 3,
+            rgba: &rgba,
+            position: (0, 0),
+        };
+        let encoded = encode_cz10(&[frame]).expect("encode");
+        let decoded = decode_cz10(&encoded, None).expect("decode");
+        assert_eq!(decoded.channels, 3);
+        for i in 0..32 * 32 {
+            assert_eq!(decoded.rgba[i * 4], rgba[i * 4]);
+            assert_eq!(decoded.rgba[i * 4 + 1], rgba[i * 4 + 1]);
+            assert_eq!(decoded.rgba[i * 4 + 2], rgba[i * 4 + 2]);
+            assert_eq!(decoded.rgba[i * 4 + 3], 255);
+        }
+    }
+
+    #[test]
+    fn encode_empty_rejected() {
+        assert!(encode_cz10(&[]).is_err());
+    }
+}
