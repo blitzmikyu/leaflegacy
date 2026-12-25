@@ -148,6 +148,12 @@ public final class LeaflegacyActivity extends Activity implements SurfaceHolder.
             finish();
             return;
         }
+        // The first surfaceChanged fires before the session exists, so the
+        // initial nativeSurfaceReady silently dropped its window (the host
+        // state is None pre-create). Now that the session exists, re-attach
+        // the live surface or the pump never presents — the device-observed
+        // black-screen defect of the first cutover validation (2026-12-25).
+        LeaflegacyNative.nativeSurfaceReady(surfaceView.getHolder().getSurface());
         LeaflegacyNative.nativeAudioStart();
         hostReady = true;
         lastFrameNanos = 0;
