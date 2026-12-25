@@ -4,6 +4,7 @@ pub mod dcescene;
 pub mod evsvm;
 pub mod expression;
 pub mod headless;
+pub mod lvnsvm;
 pub mod markup;
 pub mod mesvm;
 pub mod overlay;
@@ -31,6 +32,10 @@ pub use expression::evaluate_expression;
 pub use headless::{
     FirstMessage, HeadlessBootReport, HeadlessConfig, HeadlessVm, KcapScriptProvider, VmSnapshot,
     run_headless_boot,
+};
+pub use lvnsvm::{
+    LvnsBootReport, LvnsChoicePresentation, LvnsFontTable, LvnsScript, LvnsScriptProvider,
+    LvnsTextLine, LvnsVisualOp, LvnsVm, LvnsVmConfig,
 };
 pub use markup::{FlattenedText, flatten_normalized_markup};
 pub use mesvm::{

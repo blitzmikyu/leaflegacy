@@ -8,6 +8,7 @@ pub mod evs;
 pub mod grp;
 pub mod kcap;
 pub mod lac;
+pub mod leafpack;
 pub mod lgf;
 pub mod mes;
 pub mod pak1;
@@ -43,6 +44,11 @@ pub use kcap::{
 pub use lac::{
     LacArchive, LacEntry, decompress_lac_lzss, extract_lac_member, parse_lac_archive,
     parse_lac_index,
+};
+pub use leafpack::{
+    LeafpackArchive, LeafpackEntry, ScnBlock, TOHEART_LEAFPACK_KEY, extract_leafpack_member,
+    extract_leafpack_member_with_key, indexed_entry_offset, parse_leafpack,
+    parse_leafpack_with_key, parse_scn_container, split_indexed_block,
 };
 pub use lgf::{LgfImage, decode_lgf};
 pub use mes::{MesDocument, mes_row_text, parse_mes};
