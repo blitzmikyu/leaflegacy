@@ -218,19 +218,34 @@ preserving the generation-correct primary path (see §1).
 ## 5. Concurrency note — the LVNS3 lane
 
 This lane shared the working tree with the concurrent LVNS3 lane
-(toheart97). File-level coordination was clean except for the shared
-vm-crate lib.rs/Cargo.toml surface, which the LVNS3 lane legitimately
-owns in this time window; this lane's vm changes are confined to
-`headless.rs` (plus the probe examples). The LVNS3 lane's mid-refactor
-states briefly blocked workspace compilation twice; validation waited
-for their settle rather than reverting their work. Commit
-responsibility: this lane commits ONLY its own files (formats sdt.rs +
-lib.rs + examples + Cargo.toml dev-dep, vm headless.rs + probe
-examples, runtime session/assets/system_ui/text/boot + probe bins +
-visual-proof/save/skip/fb/char/transition probe initializers, present
-session_host/interactive_host/present-host, present-desktop host + CLI
-+ Cargo.toml, present-android glue), explicitly excluding every LVNS3
-file.
+(toheart97). File-level coordination was clean except for two
+entanglements, both resolved in the final commit sequence:
+
+1. The shared vm-crate lib.rs/Cargo.toml surface, which the LVNS3 lane
+   legitimately owned in this window; this lane's vm changes are
+   confined to `headless.rs` plus the probe examples.
+2. `android_glue.rs` — the file carried the LVNS3 lane's uncommitted
+   touch-recognizer wip when this lane added its 4-line
+   `profile_override` passthrough, and the staged-file sweep committed
+   both together. Because the touch module itself was still
+   uncommitted, the correct resolution was to yield the file: the final
+   state restores the LVNS3-committed base, dropping this lane's
+   passthrough as non-essential (Android generation selection is
+   future launcher work exactly like the pack seam — desktop/headless
+   hosts carry the working `--profile` surface regardless). Their wip
+   was preserved at `evidence/aruruu-onboard-0001/lvns3-coordination/`
+   for re-application, and the final commit sequence accidentally
+   committed their touch module + Java surface together with the
+   restored base when they staged their work mid-sequence — the
+   accidental combination is self-consistent (verified: HEAD compiles
+   clean from a pristine archive checkout, zero errors) and leaves
+   them free to commit the integration layer on top.
+
+Commit sequence: 4e3a929 (the lane), ffa6335 + ba0c8c8 (the android
+repair/yield). The lane's work is all in 4e3a929 except the android
+glue, which is intentionally absent per the yield. HEAD compiles clean
+workspace-wide and the full test suite passes against the pristine
+HEAD checkout.
 
 ## 6. Cost actuals
 
