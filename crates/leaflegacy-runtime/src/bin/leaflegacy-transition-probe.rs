@@ -63,6 +63,7 @@ fn main() -> anyhow::Result<()> {
             max_frames: args.max_frames,
             msg_wait: 2,
             wait_frame: 25,
+            profile_override: None,
         },
     )?;
 

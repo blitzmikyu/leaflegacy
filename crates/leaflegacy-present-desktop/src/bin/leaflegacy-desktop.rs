@@ -30,6 +30,13 @@ struct Args {
     /// session open — the translation-overlay pass-through.
     #[arg(long)]
     pack: Option<PathBuf>,
+    /// Explicit generation descriptor: kcap-routes | kusari |
+    /// aruruu-launcher. Required for Aruruu-generation corpora — the LAC
+    /// container auto-detection misfires on them (probe-measured).
+    /// Omitting selects the container default, correct for retail Routes
+    /// (KCAP) and Kusari (LAC).
+    #[arg(long)]
+    profile: Option<String>,
     /// Retail msg_wait config 0..3.
     #[arg(long, default_value_t = 2)]
     msg_wait: u32,
@@ -101,12 +108,25 @@ fn main() {
         }
         None => None,
     };
+    let profile_override = match &args.profile {
+        Some(selector) => match leaflegacy_formats::SdtProfile::from_selector(selector) {
+            Some(profile) => Some(profile),
+            None => {
+                eprintln!(
+                    "unknown profile {selector} — expected kcap-routes, kusari, or aruruu-launcher"
+                );
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
     let config = DesktopConfig {
         game_dir: args.game_dir,
         sdt_pak: args.sdt_pak,
         font,
         save_dir: args.save_dir,
         pack: args.pack,
+        profile_override,
         msg_wait: args.msg_wait,
         scale_mode,
         window_w: args.window_w,

@@ -46,6 +46,33 @@ pub(crate) const ESC_SETBMPBRIGHT: u16 = 232;
 pub(crate) const ESC_SETBMPMOVE: u16 = 233;
 pub(crate) const ESC_SETBMPPOS: u16 = 234;
 pub(crate) const ESC_SETBMPZOOM: u16 = 235;
+pub(crate) const ESC_HTML: u16 = 269;
+pub(crate) const ESC_WINEXEC: u16 = 270;
+pub(crate) const ESC_KABEGAMI: u16 = 271;
+pub(crate) const ESC_STAFFMODE: u16 = 272;
+
+/// One external-application invocation the script asked for (Aruruu
+/// launcher generation). In retail, ESC_WINEXEC shells out to a sibling
+/// executable — the fan disc's five subgames — and the launcher process
+/// exits or waits while the child runs. In a process-less runtime that is
+/// a product decision, documented in docs/leaflegacy-aruruu-support.md
+/// and implemented here as **in-suite navigation**: the engine records
+/// the request on the session surface and execution continues; the host
+/// (suite launcher) consumes the request queue and navigates to the
+/// target game when it has the piece onboarded, or shows the player the
+/// honest unavailable state. Spawning real processes is deliberately
+/// never the engine's behavior.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinexecRequest {
+    /// Working-directory argument (param0), e.g. `.\Routesミニシナリオ`.
+    pub directory: String,
+    /// Executable argument (param1), e.g. `Routes_mini.exe`.
+    pub executable: String,
+    /// The lowercase executable basename — the navigation key hosts match
+    /// against their game inventory (`routes_mini.exe`, `tol.exe`,
+    /// `roww.exe`, `natumi.exe`, `り～ぽん.exe`).
+    pub target_key: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -65,6 +92,15 @@ pub struct SessionConfig {
     /// instantly, 1/2/3 run fast/medium/slow typewriter pacing.
     pub msg_wait: u32,
     pub wait_frame: u32,
+    /// Explicit generation-descriptor override. The Aruruu probe measured
+    /// that container magic cannot select the generation (every LAC corpus
+    /// auto-detects as Kusari, but the Aruruu launcher's LAC needs its own
+    /// generation and the Aruruu Routes-mini's LAC needs the retail Routes
+    /// table) — per the runtime plan's explicit game/profile design, hosts
+    /// onboarding an Aruruu-generation game pass the profile here. None
+    /// keeps the container-driven default, which is correct for every
+    /// previously-onboarded corpus.
+    pub profile_override: Option<leaflegacy_formats::SdtProfile>,
 }
 
 impl Default for SessionConfig {
@@ -75,6 +111,7 @@ impl Default for SessionConfig {
             max_frames: 500_000,
             msg_wait: 2,
             wait_frame: DEFAULT_WAIT_FRAME,
+            profile_override: None,
         }
     }
 }
@@ -300,6 +337,16 @@ fn apply_background_event(
     // high*100+low — its B%03d/v%04d member families are group*100+variant.
     // Corpus validation: Kusari ESC_B[.,15,0,.] -> bak_no 1500 -> B015000
     // and ESC_H[.,40,0,.] -> 4000 -> H004000, both present in EVENTCG.PAK.
+    // Aruruu-generation member families, corpus-measured in this lane
+    // (evidence aruruu-onboard-0001): both fan-disc pieces ship the retail
+    // Routes s%05d/v%05d/h%05d stems inside EVENTCG.PAK (S00000/S03820/
+    // V00000 in routesmini, S00000/V01000 in the launcher) — NOT the
+    // Kusari B%03d family. Routes-mini runs the retail-Routes engine
+    // generation verbatim, so its bak_no composition is the retail
+    // high*10+low; the launcher's opcode generation is byte-identical to
+    // retail, and the same stem shapes resolve its corpus too (measured
+    // in the interactive captures: S00000 resolves through the Routes
+    // mapping). Kusari alone keeps the divergent high*100+low packing.
     let high_scale = match profile {
         leaflegacy_formats::SdtProfile::Kusari => 100,
         _ => 10,
@@ -762,13 +809,24 @@ fn apply_character_display(
     // Kusari formats it from char_no-1 — the enum values themselves drifted.
     // Kusari additionally falls back to the pose family base (pose rounded
     // down to hundreds) when the exact pose is absent.
-    let stem_char = match profile {
-        leaflegacy_formats::SdtProfile::Kusari => char_no - 1,
-        _ => char_no,
+    // The Aruruu generation's character-naming drift is unmeasured (the
+    // launcher corpus exercises SETCHAR heavily but no GPL diff targeted
+    // the c%02d%04d formatting); as a bottom-window-generation peer it
+    // follows the Kusari mapping pending evidence.
+    let kusari_family = matches!(
+        profile,
+        leaflegacy_formats::SdtProfile::Kusari
+            | leaflegacy_formats::SdtProfile::AruruuLauncher
+            | leaflegacy_formats::SdtProfile::AruruuRoutesMini
+    );
+    let stem_char = if kusari_family {
+        char_no - 1
+    } else {
+        char_no
     };
     let stem = format!("c{stem_char:02}{pose:04}");
     let mut image = crate::assets::read_image_with_extensions(resources, "GRP.PAK", &stem).ok();
-    if image.is_none() && profile == leaflegacy_formats::SdtProfile::Kusari {
+    if image.is_none() && kusari_family {
         let family = format!("c{stem_char:02}{:04}", (pose / 100) * 100);
         image = crate::assets::read_image_with_extensions(resources, "GRP.PAK", &family).ok();
     }
@@ -1190,6 +1248,11 @@ pub struct LeafSession {
     /// brightening. None when the platform has no pointer or it is
     /// outside the viewport.
     pointer_position: Option<(i32, i32)>,
+    /// ESC_WINEXEC invocations observed, in execution order — the
+    /// in-suite-navigation product decision surface documented on
+    /// [`WinexecRequest`]. Hosts drain the queue; the engine never
+    /// spawns processes.
+    winexec_requests: Vec<WinexecRequest>,
 }
 
 /// GPL saveMessage: the slot preview is the current message's first text,
@@ -1265,19 +1328,25 @@ impl LeafSession {
         // the GPL loader's SearchFile miss path — scripts referencing
         // missing members degrade to retail's not-found early returns.
         let probe_provider = KcapScriptProvider::open(sdt_pak.as_ref())?;
-        let profile = probe_provider.profile();
+        let profile = config.profile_override.unwrap_or_else(|| probe_provider.profile());
         drop(probe_provider);
-        let mut resources = match profile {
-            leaflegacy_formats::SdtProfile::KcapRoutes => LeafResources::open_selected_optional(
-                game_directory,
-                &["BAK.PAK", "GRP.PAK"],
-                &["BGM.PAK", "UEB.PAK"],
-            )?,
-            leaflegacy_formats::SdtProfile::Kusari => LeafResources::open_selected_optional(
+        // Bottom-window-generation profiles share the LAC archive family;
+        // the presentation generation, not the container, decides the
+        // geometry/plate/chrome wiring below.
+        let bottom_window = profile.presentation()
+            == leaflegacy_formats::PresentationGeneration::BottomWindow;
+        let mut resources = if bottom_window {
+            LeafResources::open_selected_optional(
                 game_directory,
                 &[],
                 &["EVENTCG.PAK", "GPARTS.PAK", "BGMFILE.PAK", "SOUNDDS.PAK", "VOICE.PAK", "ANIME.PAK"],
-            )?,
+            )?
+        } else {
+            LeafResources::open_selected_optional(
+                game_directory,
+                &["BAK.PAK", "GRP.PAK"],
+                &["BGM.PAK", "UEB.PAK"],
+            )?
         };
         let mut ruby_font_data = None;
         let retail_font = match optional_archive_path(game_directory, "FNT.PAK")? {
@@ -1300,7 +1369,7 @@ impl LeafSession {
         // font rather than failing the session.
         let ruby_font = ruby_font_data
             .and_then(|(fd0, fk0)| RetailFont::from_parts(14, fd0, Some(fk0)).ok());
-        let provider = KcapScriptProvider::open(sdt_pak)?;
+        let provider = KcapScriptProvider::open_with_profile(sdt_pak, Some(profile))?;
         let vm = HeadlessVm::new(
             provider,
             overlay,
@@ -1315,12 +1384,16 @@ impl LeafSession {
         let widths = WidthOracle::new(&font_data, retail_font.clone(), false)?;
         let widths_overlay = WidthOracle::new(&font_data, retail_font.clone(), true)?;
 
-        let kusari_chrome = if profile == leaflegacy_formats::SdtProfile::Kusari {
+        // Bottom-window-generation chrome: the Kusari msgWnd parts binding
+        // loads for every bottom-window profile — the Aruruu GPARTS family
+        // carries the same generation lineage; members absent from the
+        // Aruruu binding degrade exactly like the GPL loadLGF miss path.
+        let kusari_chrome = if bottom_window {
             Some(crate::system_ui::KusariWindowChrome::load(&mut resources))
         } else {
             None
         };
-        let noise_pattern = if profile == leaflegacy_formats::SdtProfile::Kusari {
+        let noise_pattern = if bottom_window {
             crate::assets::read_image(&mut resources, "GPARTS.PAK", "NOISEPATTERN.LGF")
                 .ok()
                 .map(|image| image.image.rgba)
@@ -1335,13 +1408,23 @@ impl LeafSession {
         // plate 624x109 at viewport (36,478), font 24, nameplate 144x24 at
         // y444/448). The window struct fields are engine-invariant; only
         // the constants differ.
-        let geometry = match profile {
-            leaflegacy_formats::SdtProfile::KcapRoutes => MONOLOGUE_GEOMETRY,
-            leaflegacy_formats::SdtProfile::Kusari => crate::message_window::KUSARI_ADV_GEOMETRY,
+        // Generation geometry keys on the presentation generation: NVL
+        // full-screen text (Routes) versus the bottom-window ADV msgWnd
+        // (Kusari/Aruruu). The Kusari constants stand in for Aruruu —
+        // cross-generation window metrics in this family are engine-shared
+        // (same GPL msgWnd lineage); the launcher's own layout constants
+        // are unmeasured and documented as refinement evidence work.
+        let geometry = if bottom_window {
+            crate::message_window::KUSARI_ADV_GEOMETRY
+        } else {
+            MONOLOGUE_GEOMETRY
         };
         let mut window = MessageWindow::new(geometry);
         window.msg_wait = config.msg_wait.min(3);
-        window.kusari_plates = profile == leaflegacy_formats::SdtProfile::Kusari;
+        // `<N>` speaker plates are pervasive in the launcher corpus
+        // (measured in the probe) exactly like Kusari — the bottom-window
+        // generation's msgWnd implements the name-plate handler.
+        window.kusari_plates = bottom_window;
 
         Ok(Self {
             resources,
@@ -1406,11 +1489,16 @@ impl LeafSession {
                 // generation (Kusari) has no sys010x family — the loader
                 // degrades to the chromeless blank set and the modal still
                 // operates logically, honestly reported through chromeless.
-                let mut probe = LeafResources::open_selected_optional(game_directory, &["GRP.PAK"], &[])?;
+                // GRP.PAK itself is optional in the probe: LAC-generation
+                // game directories do not carry it at all, and the missing-
+                // member degrade inside the loader is indistinguishable
+                // from the missing-archive case (both yield chromeless).
+                let mut probe = LeafResources::open_selected_optional(game_directory, &[], &["GRP.PAK"])?;
                 crate::system_menu::SystemMenuImages::load(&mut probe)
             },
             text_hidden: false,
             pointer_position: None,
+            winexec_requests: Vec::new(),
         })
     }
 
@@ -2256,7 +2344,13 @@ impl LeafSession {
     /// host caches what it needs; bytes are exact retail assets.
     pub fn audio_member_bytes(&mut self, member: &str) -> Result<Vec<u8>> {
         let upper = member.to_ascii_uppercase();
-        let archive = if self.profile == leaflegacy_formats::SdtProfile::Kusari {
+        let lac_generation = matches!(
+            self.profile,
+            leaflegacy_formats::SdtProfile::Kusari
+            | leaflegacy_formats::SdtProfile::AruruuLauncher
+            | leaflegacy_formats::SdtProfile::AruruuRoutesMini
+        );
+        let archive = if lac_generation {
             if upper.starts_with("BGM_") {
                 "BGMFILE.PAK"
             } else if member.len() >= 13
@@ -2285,12 +2379,17 @@ impl LeafSession {
     /// non-text instructions until a print job starts, a choice appears, or
     /// the VM terminates; bursts do not consume virtual frames, matching the
     /// validated harness semantics.
-    /// Kusari-generation extension opcode semantics. GPL evidence:
+    /// Generation-extension opcode semantics. GPL evidence:
     /// Escript.cpp EOprVV/VA/VB/VC/VX/VW/VS/VI, EOprSetNoiseScreen,
     /// EOprGetItem, EOprSetChapter, EOprSetRoom. Canonical extension
     /// numbers come from the parse-time normalization (kusari_ext).
     /// All Routes-profile sessions take no branches here because the
-    /// Routes corpus never carries these opcodes.
+    /// Routes corpus never carries these opcodes. The Aruruu launcher
+    /// generation's WINEXEC/HTML/KABEGAMI/STAFFMODE opcodes share the
+    /// retail numbering (the launcher's event table is byte-identical to
+    /// retail Routes) and are handled in the same match — they are
+    /// no-op-compatible with retail corpora because retail Routes never
+    /// emits them either.
     fn apply_kusari_event(
         &mut self,
         instruction: &SdtInstruction,
@@ -2457,9 +2556,54 @@ impl LeafSession {
                 // for Kusari in this lane. STANDBYTIME: absolute wall-clock
                 // wait, zero corpus uses.
             }
+            opcode if opcode == ESC_WINEXEC => {
+                // Aruruu launcher generation: retail shells the subgame
+                // executable and the launcher process exits/waits. The
+                // in-suite product decision (docs/leaflegacy-aruruu-support.md
+                // §5/§6) is in-suite navigation: record the request on the
+                // session surface for the host to consume; the engine never
+                // spawns processes. Execution continues past the opcode —
+                // correct for the launcher menu loop, which parks at its
+                // SETSELECT until the player picks and re-loops after the
+                // child exits in retail; here the loop re-presents.
+                let directory = first_string(instruction, 0).unwrap_or_default();
+                let executable = first_string(instruction, 1).unwrap_or_default();
+                let target_key = executable
+                    .rsplit(|c| c == '\\' || c == '/')
+                    .next()
+                    .unwrap_or(&executable)
+                    .to_ascii_lowercase();
+                self.winexec_requests.push(WinexecRequest {
+                    directory,
+                    executable,
+                    target_key,
+                });
+            }
+            opcode if opcode == ESC_HTML || opcode == ESC_KABEGAMI || opcode == ESC_STAFFMODE => {
+                // Launcher chrome: HTML opens the disc's sideB browser
+                // content in an external browser, KABEGAMI opens the
+                // wallpaper viewer window, STAFFMODE the staff window.
+                // Optional chrome outside the ADV core — recorded nowhere,
+                // executed as no-ops. Honest scope: the sideB/wallpaper
+                // content is static disc material outside the Escript
+                // runtime entirely.
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// ESC_WINEXEC invocations observed so far, in execution order — the
+    /// in-suite-navigation surface documented on [`WinexecRequest`].
+    pub fn winexec_requests(&self) -> &[WinexecRequest] {
+        &self.winexec_requests
+    }
+
+    /// Drain the WINEXEC request queue. Hosts consuming navigation
+    /// requests (suite launcher shelling to an onboarded game piece)
+    /// drain per frame or per menu return.
+    pub fn drain_winexec_requests(&mut self) -> Vec<WinexecRequest> {
+        std::mem::take(&mut self.winexec_requests)
     }
 
     pub fn pump_frame(&mut self, click: bool) -> Result<PumpEvents> {
@@ -3017,8 +3161,23 @@ impl LeafSession {
             )?;
             if let Some(chrome) = &self.kusari_chrome {
                 // Nameplate ink (GPL case 'N' surface content) draws over
-                // the name frame whenever a speaker is armed.
-                crate::text::draw_kusari_name_plate(&mut frame, &self.window, &self.font_data)?;
+                // the name frame whenever a speaker is armed. The plate
+                // origin keys on the chrome binding: Kusari's fixed
+                // surface (0,448), the Aruruu unified binding's plate-
+                // relative anchor matching the frame composite.
+                let plate_origin = match chrome.binding {
+                    crate::system_ui::BottomWindowBinding::AruruuUnified => {
+                        let plate_y = 600 - chrome.frame_height as i32;
+                        (24, plate_y - 30 + 4)
+                    }
+                    _ => crate::system_ui::KUSARI_NAMEPLATE_ORIGIN,
+                };
+                crate::text::draw_bottom_window_name_plate(
+                    &mut frame,
+                    &self.window,
+                    &self.font_data,
+                    plate_origin,
+                )?;
                 if report.stopped {
                     crate::system_ui::draw_kusari_wait_cursor(&mut frame, chrome);
                 }

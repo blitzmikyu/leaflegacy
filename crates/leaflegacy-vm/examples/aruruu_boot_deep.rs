@@ -10,10 +10,9 @@ fn main() {
         eprintln!("usage: aruruu_boot_deep <script.pak> <routes|kusari> [max]");
         std::process::exit(2);
     }
-    let profile = match args[1].as_str() {
-        "routes" => SdtProfile::KcapRoutes,
-        "kusari" => SdtProfile::Kusari,
-        _ => std::process::exit(2),
+    let profile = match SdtProfile::from_selector(&args[1]) {
+        Some(profile) => profile,
+        None => std::process::exit(2),
     };
     let max = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(200_000u64);
     let provider = match KcapScriptProvider::open_with_profile(&args[0], Some(profile)) {

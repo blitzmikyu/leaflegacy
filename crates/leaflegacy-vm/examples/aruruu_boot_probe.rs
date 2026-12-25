@@ -16,11 +16,10 @@ fn main() {
         eprintln!("usage: aruruu_boot_probe <script.pak> <routes|kusari> [max]");
         std::process::exit(2);
     }
-    let profile = match args[1].as_str() {
-        "routes" => SdtProfile::KcapRoutes,
-        "kusari" => SdtProfile::Kusari,
-        other => {
-            eprintln!("unknown profile {other}");
+    let profile = match SdtProfile::from_selector(&args[1]) {
+        Some(profile) => profile,
+        None => {
+            eprintln!("unknown profile {}", args[1]);
             std::process::exit(2);
         }
     };

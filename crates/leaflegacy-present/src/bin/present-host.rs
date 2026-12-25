@@ -47,6 +47,11 @@ struct Args {
     /// Dump PNG captures of stop frames into this directory.
     #[arg(long)]
     capture_dir: Option<PathBuf>,
+    /// Explicit generation descriptor: kcap-routes | kusari |
+    /// aruruu-launcher | aruruu-routes-mini. Required for
+    /// Aruruu-generation corpora (LAC auto-detection misfires).
+    #[arg(long)]
+    profile: Option<String>,
 }
 
 fn main() {
@@ -64,6 +69,16 @@ fn main() {
         capture_limit: args.capture_limit,
         audio_enabled: !args.no_audio,
         capture_dir: args.capture_dir.clone(),
+        profile_override: args
+            .profile
+            .as_deref()
+            .map(|selector| match leaflegacy_formats::SdtProfile::from_selector(selector) {
+                Some(profile) => profile,
+                None => {
+                    eprintln!("unknown profile {selector}");
+                    std::process::exit(2);
+                }
+            }),
         ..HostConfig::default()
     };
     let report = match run_host(&config) {

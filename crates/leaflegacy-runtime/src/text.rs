@@ -729,6 +729,19 @@ pub fn draw_kusari_name_plate(
     window: &crate::message_window::MessageWindow,
     font_data: &[u8],
 ) -> Result<u32> {
+    draw_bottom_window_name_plate(frame, window, font_data, crate::system_ui::KUSARI_NAMEPLATE_ORIGIN)
+}
+
+/// Binding-aware variant: the Aruruu unified chrome anchors its NAMEFRAME
+/// relative to the bottom-anchored window plate rather than the Kusari
+/// generation's fixed (0,448) surface, so the nameplate ink positions at
+/// the binding's plate origin.
+pub fn draw_bottom_window_name_plate(
+    frame: &mut FrameBuffer,
+    window: &crate::message_window::MessageWindow,
+    font_data: &[u8],
+    plate_origin: (i32, i32),
+) -> Result<u32> {
     if window.speaker_name.is_empty() {
         return Ok(0);
     }
@@ -751,11 +764,11 @@ pub fn draw_kusari_name_plate(
     for character in window.speaker_name.chars() {
         byte_len += if (character as u32) > 0x7F { 2 } else { 1 };
     }
-    let mut pen_x = ((12 - byte_len) * (font_size as i32 / 2) / 2) as f32;
+    let mut pen_x = ((12 - byte_len) * (font_size as i32 / 2) / 2) as f32 + plate_origin.0 as f32;
     if pen_x < 0.0 {
         pen_x = 0.0;
     }
-    let line_top = crate::system_ui::KUSARI_NAMEPLATE_ORIGIN.1 as f32;
+    let line_top = plate_origin.1 as f32;
     let mut drawn = 0u32;
     for character in window.speaker_name.chars() {
         // GPL OutputOutlineFont with useKage: a black outline pass offset

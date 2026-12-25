@@ -81,6 +81,10 @@ pub struct DesktopConfig {
     /// supported configuration (CI containers), mirroring the design's
     /// output-duality — mixer state validation never depends on output.
     pub disable_audio: bool,
+    /// Explicit generation descriptor forwarded through the interactive
+    /// host to the session (`--profile` on the CLI). Required for
+    /// Aruruu-generation corpora; see `SessionConfig::profile_override`.
+    pub profile_override: Option<leaflegacy_formats::SdtProfile>,
 }
 
 impl Default for DesktopConfig {
@@ -104,6 +108,7 @@ impl Default for DesktopConfig {
             present_every: 1,
             virtual_audio_pacing: false,
             disable_audio: false,
+            profile_override: None,
         }
     }
 }
@@ -567,6 +572,7 @@ pub fn run_desktop(config: DesktopConfig) -> Result<String, String> {
         save_dir: config.save_dir.clone(),
         msg_wait: config.msg_wait,
         pack: config.pack.clone(),
+        profile_override: config.profile_override,
     };
     let host = InteractiveHost::open(&interactive_config)
         .map_err(|error| format!("session open failed: {error}"))?;

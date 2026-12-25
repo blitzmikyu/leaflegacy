@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+leaflegacy-formats = { path = "../leaflegacy-formats" }
 leaflegacy-runtime = { path = "../leaflegacy-runtime" }
 leaflegacy-present = { path = "../leaflegacy-present" }
 serde.workspace = true

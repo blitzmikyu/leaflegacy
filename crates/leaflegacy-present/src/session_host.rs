@@ -59,6 +59,9 @@ pub struct HostConfig {
     /// Write PNG captures of stop frames into this directory when set
     /// (the headless presenter's visible-artifact dump lane).
     pub capture_dir: Option<PathBuf>,
+    /// Explicit generation descriptor forwarded to the session. Required
+    /// for Aruruu-generation corpora; see `SessionConfig::profile_override`.
+    pub profile_override: Option<leaflegacy_formats::SdtProfile>,
 }
 
 impl Default for HostConfig {
@@ -77,6 +80,7 @@ impl Default for HostConfig {
             max_frames: 500_000,
             audio_enabled: true,
             capture_dir: None,
+            profile_override: None,
         }
     }
 }
@@ -151,6 +155,7 @@ impl HostDriver {
             max_instructions: config.max_instructions,
             max_frames: config.max_frames,
             msg_wait: config.msg_wait,
+            profile_override: config.profile_override,
             ..SessionConfig::default()
         };
         let session = LeafSession::open(

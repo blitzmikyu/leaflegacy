@@ -33,6 +33,9 @@ pub struct VisualBootConfig {
     /// instantly, 1/2/3 run fast/medium/slow typewriter pacing.
     pub msg_wait: u32,
     pub wait_frame: u32,
+    /// Explicit generation descriptor, forwarded to the session — see
+    /// `SessionConfig::profile_override`.
+    pub profile_override: Option<leaflegacy_formats::SdtProfile>,
 }
 
 impl Default for VisualBootConfig {
@@ -47,6 +50,7 @@ impl Default for VisualBootConfig {
             max_choices: 8,
             msg_wait: session.msg_wait,
             wait_frame: session.wait_frame,
+            profile_override: None,
         }
     }
 }
@@ -118,6 +122,7 @@ pub fn run_visual_boot(
         max_frames: config.max_frames,
         msg_wait: config.msg_wait,
         wait_frame: config.wait_frame,
+        profile_override: config.profile_override,
     };
     let mut session = LeafSession::open(
         game_directory,

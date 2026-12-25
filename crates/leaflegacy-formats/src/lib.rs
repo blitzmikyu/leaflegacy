@@ -57,9 +57,10 @@ pub use pak1::{
     parse_pak1v2_index,
 };
 pub use sdt::{
-    SDT_HEADER_SIZE, SDT_SYSTEM_NAMES, SdtDocument, SdtInstruction, SdtNumber, SdtParam,
-    SdtProfile, build_sdt, cp932_lossy, kusari_ext, normalize_kusari_opcodes, parse_sdt,
-    parse_sdt_instructions, parse_sdt_instructions_with_profile, parse_sdt_with_profile,
+    PresentationGeneration, SDT_HEADER_SIZE, SDT_SYSTEM_NAMES, SdtDocument, SdtInstruction,
+    SdtNumber, SdtParam, SdtProfile, build_sdt, cp932_lossy, kusari_ext,
+    normalize_kusari_opcodes, parse_sdt, parse_sdt_instructions,
+    parse_sdt_instructions_with_profile, parse_sdt_with_profile,
 };
 pub use spt::{
     SPT_CHOICE_OP, SPT_SENTINEL, SPT_TEXT_OPS, SPT_VOICE_PSEUDO_OP, SptDocument, SptRecord,

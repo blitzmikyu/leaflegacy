@@ -202,10 +202,24 @@ impl SystemImages {
     }
 }
 
-/// Kusari-generation ADV window chrome (GPL 鎖 msgWnd.cpp InitMessageParts /
-/// BltMessage, constants cross-verified against the retail kusari.exe
-/// binary's push immediates). Everything is 32bpp LGF out of GPARTS.PAK;
-/// the plate text surface itself is alpha-premultiplied-free per-pixel
+/// Bottom-window-generation ADV window chrome. Two measured bindings of
+/// the same msgWnd idiom share this struct:
+///
+/// **Kusari binding** (GPL 鎖 msgWnd.cpp InitMessageParts / BltMessage,
+/// constants cross-verified against the retail kusari.exe binary's push
+/// immediates): TEXTWINDOW frame strip + three MSGWNDBASE parts +
+/// NAMEWINDOW + MSGCURSOR sheet, all 32bpp LGF out of GPARTS.PAK.
+///
+/// **Aruruu binding** (corpus-measured in this lane, evidence
+/// aruruu-onboard-0001): the fan-disc generation ships the older unified
+/// parts — MSGWNDMAIN.LGF is the whole window plate (800×178 in
+/// routesmini, 800×110 in the launcher, bottom-anchored), NAMEFRAME.LGF
+/// the speaker plate (174×55), MSGWAIT.LGF the wait-cursor sheet
+/// (1020×34 rows). Same compositing idiom — window plate under the text
+/// ink, speaker plate gated on the `<N>` armed state — one generation
+/// earlier than Kusari's split parts.
+///
+/// The plate text surface itself is alpha-premultiplied-free per-pixel
 /// alpha exactly like every other LGF, so compositing is the standard
 /// alpha blend.
 pub struct KusariWindowChrome {
@@ -215,24 +229,79 @@ pub struct KusariWindowChrome {
     pub base3: RoutedImage,
     pub name_frame: RoutedImage,
     pub cursor: RoutedImage,
+    /// Which binding loaded — the compositing geometry differs between
+    /// generations (Kusari's multi-part assembly vs Aruruu's unified
+    /// bottom-anchored plate).
+    pub binding: BottomWindowBinding,
+    /// Measured pixel dimensions of the window-plate part, used by the
+    /// Aruruu compositor to bottom-anchor the plate.
+    pub frame_width: u32,
+    pub frame_height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomWindowBinding {
+    /// Kusari multi-part assembly (TEXTWINDOW + MSGWNDBASE01..03).
+    KusariParts,
+    /// Aruruu unified plate (MSGWNDMAIN bottom-anchored).
+    AruruuUnified,
+    /// No binding parts resolved — chromeless degrade.
+    Absent,
 }
 
 impl KusariWindowChrome {
-    /// Load the GPL window parts. Every part is optional exactly like the
-    /// GPL loadLGF miss path — a missing member degrades that part to
+    /// Load the window parts, generation-neutral across the two measured
+    /// bindings: the Kusari part names probe first, then the Aruruu
+    /// unified names. Every part is optional exactly like the GPL
+    /// loadLGF miss path — a missing member degrades that part to
     /// nothing rather than failing the session.
     pub fn load(resources: &mut LeafResources) -> Self {
         let mut part = |member: &str| {
             crate::assets::read_image(resources, "GPARTS.PAK", member)
                 .unwrap_or_else(|_| blank_part())
         };
+        let kusari_frame = part("TEXTWINDOW.LGF");
+        if !kusari_frame.member_name.is_empty() {
+            let frame_width = kusari_frame.image.width;
+            let frame_height = kusari_frame.image.height;
+            return Self {
+                frame: kusari_frame,
+                base1: part("MSGWNDBASE01.LGF"),
+                base2: part("MSGWNDBASE02.LGF"),
+                base3: part("MSGWNDBASE03.LGF"),
+                name_frame: part("NAMEWINDOW.LGF"),
+                cursor: part("MSGCURSOR.LGF"),
+                binding: BottomWindowBinding::KusariParts,
+                frame_width,
+                frame_height,
+            };
+        }
+        let aruruu_frame = part("MSGWNDMAIN.LGF");
+        if !aruruu_frame.member_name.is_empty() {
+            let frame_width = aruruu_frame.image.width;
+            let frame_height = aruruu_frame.image.height;
+            return Self {
+                frame: aruruu_frame,
+                base1: blank_part(),
+                base2: blank_part(),
+                base3: blank_part(),
+                name_frame: part("NAMEFRAME.LGF"),
+                cursor: part("MSGWAIT.LGF"),
+                binding: BottomWindowBinding::AruruuUnified,
+                frame_width,
+                frame_height,
+            };
+        }
         Self {
-            frame: part("TEXTWINDOW.LGF"),
-            base1: part("MSGWNDBASE01.LGF"),
-            base2: part("MSGWNDBASE02.LGF"),
-            base3: part("MSGWNDBASE03.LGF"),
-            name_frame: part("NAMEWINDOW.LGF"),
-            cursor: part("MSGCURSOR.LGF"),
+            frame: kusari_frame,
+            base1: blank_part(),
+            base2: blank_part(),
+            base3: blank_part(),
+            name_frame: blank_part(),
+            cursor: blank_part(),
+            binding: BottomWindowBinding::Absent,
+            frame_width: 0,
+            frame_height: 0,
         }
     }
 
@@ -305,17 +374,38 @@ pub fn draw_kusari_window_frame(
     if !chrome.present() {
         return;
     }
-    draw_image_whole(frame, &chrome.frame, KUSARI_FRAME_ORIGIN.0, KUSARI_FRAME_ORIGIN.1);
-    draw_image_whole(frame, &chrome.base1, KUSARI_BASE_OFFSETS[0].0, KUSARI_BASE_OFFSETS[0].1);
-    draw_image_whole(frame, &chrome.base2, KUSARI_BASE_OFFSETS[1].0, KUSARI_BASE_OFFSETS[1].1);
-    draw_image_whole(frame, &chrome.base3, KUSARI_BASE_OFFSETS[2].0, KUSARI_BASE_OFFSETS[2].1);
-    if speaker_armed {
-        draw_image_whole(
-            frame,
-            &chrome.name_frame,
-            KUSARI_NAMEFRAME_ORIGIN.0,
-            KUSARI_NAMEFRAME_ORIGIN.1,
-        );
+    match chrome.binding {
+        BottomWindowBinding::KusariParts => {
+            draw_image_whole(frame, &chrome.frame, KUSARI_FRAME_ORIGIN.0, KUSARI_FRAME_ORIGIN.1);
+            draw_image_whole(frame, &chrome.base1, KUSARI_BASE_OFFSETS[0].0, KUSARI_BASE_OFFSETS[0].1);
+            draw_image_whole(frame, &chrome.base2, KUSARI_BASE_OFFSETS[1].0, KUSARI_BASE_OFFSETS[1].1);
+            draw_image_whole(frame, &chrome.base3, KUSARI_BASE_OFFSETS[2].0, KUSARI_BASE_OFFSETS[2].1);
+            if speaker_armed {
+                draw_image_whole(
+                    frame,
+                    &chrome.name_frame,
+                    KUSARI_NAMEFRAME_ORIGIN.0,
+                    KUSARI_NAMEFRAME_ORIGIN.1,
+                );
+            }
+        }
+        BottomWindowBinding::AruruuUnified => {
+            // Aruruu unified binding, corpus-measured geometry: MSGWNDMAIN
+            // is the full-width bottom window plate (800x178 routesmini /
+            // 800x110 launcher) bottom-anchored at the viewport base;
+            // NAMEFRAME (174x55) sits just above the plate's left edge.
+            // The Kusari generation's GPL-documented msgWnd offset math
+            // (msgWnd window y = 600 - plate height, nameplate just above
+            // it) is the same idiom one generation earlier — this
+            // generation simply never split the plate into parts.
+            let plate_y = 600 - chrome.frame_height as i32;
+            let plate_x = (800 - chrome.frame_width as i32) / 2;
+            draw_image_whole(frame, &chrome.frame, plate_x, plate_y);
+            if speaker_armed {
+                draw_image_whole(frame, &chrome.name_frame, plate_x + 24, plate_y - 30);
+            }
+        }
+        BottomWindowBinding::Absent => {}
     }
 }
 

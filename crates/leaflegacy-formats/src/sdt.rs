@@ -15,14 +15,67 @@ use crate::escript_kusari::{ESCRIPT_KUSARI_NAMES, ESCRIPT_KUSARI_SIGNATURES};
 /// ESC_STANDBYTIME, drops ESC_VC, and extends the table with the voice/item/
 /// chapter opcodes. The Aruruu-to-Asobo Routes-mini scenario parses under
 /// the Routes table unchanged. System opcodes 0..41 are shared across every
-/// observed generation.
+/// observed generation — except for the single measured RAND width
+/// divergence described on [`SdtProfile::AruruuLauncher`].
+///
+/// The profile is a generation descriptor rather than a bare table selector:
+/// besides the event-opcode table it carries the system-instruction encoding
+/// widths that diverge between generations, the script-member name width of
+/// the generation's `%0Nd.sdt` formatting, and the presentation generation
+/// the runtime layer keys window geometry/chrome on. Every dimension is
+/// evidence-bounded — the divergences were measured in the Aruruu probe
+/// (docs/leaflegacy-aruruu-support.md) and the Kusari lane, not speculated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SdtProfile {
     /// Retail Routes DVD / Aruruu Routes-mini generation (210 entries).
+    /// System encoding 3-byte RAND, 5-digit script members (`%05d.sdt` —
+    /// measured: Routes-mini LOADSCRIPT chains to `0004.SDT`, and names
+    /// shorter than the width resolve verbatim because they already meet
+    /// the minimum), NVL full-screen text presentation.
     #[default]
     KcapRoutes,
-    /// Kusari (2005) divergent generation (223 entries).
+    /// Kusari (2005) divergent generation (223 entries). System encoding
+    /// 3-byte RAND (the Kusari corpus parses clean under the retail widths),
+    /// 5-digit script members, ADV bottom-window presentation with `<N>`
+    /// name plates.
     Kusari,
+    /// Aruruu-to-Asobo launcher generation (FanDisc4.exe, 2004): the event
+    /// table is byte-identical to retail Routes — same 210 entries, zero
+    /// diffs across names and signatures (GPL Escr.h machine comparison,
+    /// evidence aruruu-probe-0001/launcher-table.txt) — and diverges in
+    /// exactly one system-instruction width: RAND is 4 bytes because the
+    /// generation's `EXEC_OprRand` reads a second byte parameter and calls
+    /// `rndSelect(max)` (ranged `rand() % max`) rather than the retail raw
+    /// `rand() % 65535`. 4-digit script members (`%04d.sdt`), ADV
+    /// bottom-window presentation with `<N>` name plates.
+    AruruuLauncher,
+    /// Aruruu Routes-mini generation (Routes_mini.exe, 2004): the retail
+    /// Routes event table AND the retail 3-byte RAND encoding verbatim —
+    /// the probe established the corpus as the exact retail-Routes engine
+    /// generation — with the fan disc's 4-digit script members (corpus
+    /// measurement: members `0000.SDT`/`0004.SDT`/`0500.SDT`; the GPL
+    /// mirror is the same source tree as retail, so the `%05d`/`%04d`
+    /// formatting drift is a build-level difference the descriptor
+    /// carries honestly). Bottom-window presentation with `<N>` speaker
+    /// plates — corpus-measured: 1,021 `<N…>` markup hits across the 10
+    /// members (皐月/宗一/リサ speaker plates), so despite running the
+    /// retail-Routes opcode generation the scenario presents through the
+    /// fan-disc bottom-window msgWnd like the launcher it ships beside.
+    AruruuRoutesMini,
+}
+
+/// Presentation generation of the ADV text surface. Routes DVD is the
+/// NVL-style full-screen monologue layout; the Aruruu fan-disc generation
+/// introduced the bottom-window msgWnd with `<N>` speaker plates that
+/// Kusari inherits. The runtime keys window geometry, plate markup, and
+/// window chrome on this rather than re-deriving it per profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentationGeneration {
+    /// Retail Routes DVD: NVL full-screen text, no name plates.
+    Nvl,
+    /// Aruruu/Kusari fan-disc generation: ADV bottom window, `<N>` speaker
+    /// plates, msgWnd chrome parts.
+    BottomWindow,
 }
 
 impl SdtProfile {
@@ -32,7 +85,9 @@ impl SdtProfile {
         }
         let index = usize::from(opcode - 64);
         match self {
-            Self::KcapRoutes => ESCRIPT_NAMES.get(index).copied(),
+            Self::KcapRoutes | Self::AruruuLauncher | Self::AruruuRoutesMini => {
+                ESCRIPT_NAMES.get(index).copied()
+            }
             Self::Kusari => ESCRIPT_KUSARI_NAMES.get(index).copied(),
         }
     }
@@ -43,7 +98,9 @@ impl SdtProfile {
         }
         let index = usize::from(opcode - 64);
         match self {
-            Self::KcapRoutes => ESCRIPT_SIGNATURES.get(index).copied(),
+            Self::KcapRoutes | Self::AruruuLauncher | Self::AruruuRoutesMini => {
+                ESCRIPT_SIGNATURES.get(index).copied()
+            }
             Self::Kusari => ESCRIPT_KUSARI_SIGNATURES.get(index).copied(),
         }
     }
@@ -52,6 +109,92 @@ impl SdtProfile {
         match self {
             Self::KcapRoutes => "kcap-routes",
             Self::Kusari => "kusari",
+            Self::AruruuLauncher => "aruruu-launcher",
+            Self::AruruuRoutesMini => "aruruu-routes-mini",
+        }
+    }
+
+    /// Byte length of one fixed-layout system instruction in this
+    /// generation. Returns `None` for variable-length instructions
+    /// (Calc/SLoad) and unknown opcodes, exactly like the historic shared
+    /// table. The single measured divergence is RAND (opcode 5): the
+    /// Aruruu launcher generation reads a second parameter byte for its
+    /// ranged `rndSelect(max)` where every other generation is 3 bytes.
+    pub fn fixed_system_length(self, opcode: u16) -> Option<usize> {
+        let length = match opcode {
+            1 => 2,
+            2 => 4,
+            3 => 7,
+            4 => 4,
+            5 => {
+                if self == Self::AruruuLauncher {
+                    4
+                } else {
+                    3
+                }
+            }
+            6 => 9,
+            7 => 12,
+            // IfElse carries both true and false absolute targets. The
+            // reference implementation reads the second target immediately
+            // after the first; therefore these entries are four bytes longer
+            // than IfR/IfV even though retail Routes does not appear to emit
+            // either opcode.
+            8 => 13,
+            9 => 16,
+            10 => 7,
+            11 => 6,
+            12 | 13 | 14 | 15 => 3,
+            16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 => 4,
+            17 | 19 | 21 | 23 | 25 | 27 | 29 | 31 => 7,
+            33 | 34 => 2,
+            35 => 3,
+            36 => 2,
+            37 | 38 => 4,
+            39 => 2,
+            41 => 2,
+            _ => return None,
+        };
+        Some(length)
+    }
+
+    /// Width in digits of the generation's `%0Nd.sdt` script-member
+    /// formatting (GPL: retail Routes `%05d`, the Aruruu fan-disc
+    /// generation `%04d` — corpus-measured for both Aruruu pieces; Kusari
+    /// returns to `%05d`, corpus-measured `00000.SDT`/`01050_0.SDT`).
+    /// Member-name resolution pads numeric stems to this width when the
+    /// archive carries the wide spelling; shorter spellings resolve
+    /// verbatim first because LOADSCRIPT immediates already meet the
+    /// generation minimum.
+    pub fn script_name_width(self) -> usize {
+        match self {
+            Self::AruruuLauncher | Self::AruruuRoutesMini => 4,
+            Self::KcapRoutes | Self::Kusari => 5,
+        }
+    }
+
+    /// Presentation generation of the profile's ADV text surface.
+    pub fn presentation(self) -> PresentationGeneration {
+        match self {
+            Self::KcapRoutes => PresentationGeneration::Nvl,
+            Self::Kusari | Self::AruruuLauncher | Self::AruruuRoutesMini => {
+                PresentationGeneration::BottomWindow
+            }
+        }
+    }
+
+    /// Parse a profile selector name (CLI/config surface). Accepts the
+    /// table ids plus the historic shorthand aliases the probe harnesses
+    /// used. `routes` names retail Routes exactly — the Routes-mini corpus
+    /// is `aruruu-routes-mini`/`routes-mini`, never the bare alias, because
+    /// its member-name width diverges from retail.
+    pub fn from_selector(selector: &str) -> Option<Self> {
+        match selector {
+            "kcap-routes" | "routes" => Some(Self::KcapRoutes),
+            "kusari" => Some(Self::Kusari),
+            "aruruu-launcher" | "aruruu" | "launcher" => Some(Self::AruruuLauncher),
+            "aruruu-routes-mini" | "routes-mini" | "routesmini" => Some(Self::AruruuRoutesMini),
+            _ => None,
         }
     }
 }
@@ -284,38 +427,13 @@ fn decode_sdt_event(
     Ok((relative, params))
 }
 
-fn fixed_system_length(opcode: u16) -> Option<usize> {
-    Some(match opcode {
-        1 => 2,
-        2 => 4,
-        3 => 7,
-        4 => 4,
-        5 => 3,
-        6 => 9,
-        7 => 12,
-        // IfElse carries both true and false absolute targets. The reference
-        // implementation reads the second target immediately after the first;
-        // therefore these entries are four bytes longer than IfR/IfV even
-        // though retail Routes does not appear to emit either opcode.
-        8 => 13,
-        9 => 16,
-        10 => 7,
-        11 => 6,
-        12 | 13 | 14 | 15 => 3,
-        16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 => 4,
-        17 | 19 | 21 | 23 | 25 | 27 | 29 | 31 => 7,
-        33 | 34 => 2,
-        35 => 3,
-        36 => 2,
-        37 | 38 => 4,
-        39 => 2,
-        41 => 2,
-        _ => return None,
-    })
-}
-
-fn system_instruction_length(code: &[u8], position: usize, opcode: u16) -> Result<usize> {
-    if let Some(length) = fixed_system_length(opcode) {
+fn system_instruction_length(
+    code: &[u8],
+    position: usize,
+    opcode: u16,
+    profile: SdtProfile,
+) -> Result<usize> {
+    if let Some(length) = profile.fixed_system_length(opcode) {
         return Ok(length);
     }
     match opcode {
@@ -356,7 +474,7 @@ pub fn parse_sdt_instructions_with_profile(
         let opcode = LittleEndian::read_u16(&code[position..position + 2]);
         let (length, params, name) = if opcode < 42 {
             (
-                system_instruction_length(code, position, opcode)?,
+                system_instruction_length(code, position, opcode, profile)?,
                 Vec::new(),
                 SDT_SYSTEM_NAMES[usize::from(opcode)].to_string(),
             )

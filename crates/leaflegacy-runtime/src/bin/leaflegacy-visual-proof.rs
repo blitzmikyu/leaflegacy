@@ -102,6 +102,7 @@ fn main() -> anyhow::Result<()> {
             max_choices: 8,
             msg_wait: args.msg_wait,
             wait_frame: args.wait_frame,
+            profile_override: None,
         },
     )?;
     std::fs::create_dir_all(&args.out_dir)?;

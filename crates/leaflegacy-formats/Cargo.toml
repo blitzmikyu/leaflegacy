@@ -12,3 +12,8 @@ byteorder.workspace = true
 encoding_rs.workspace = true
 serde.workspace = true
 flate2.workspace = true
+
+[dev-dependencies]
+# PNG dumps in measurement examples (lgfprobe) — decode-crate surface stays
+# image-free; examples are measurement harnesses.
+image.workspace = true

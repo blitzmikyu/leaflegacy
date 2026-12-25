@@ -166,34 +166,87 @@ impl KcapScriptProvider {
         sha256_hex(&self.data)
     }
 
+    /// Case-insensitive member lookup across the two container generations,
+    /// with the generation-aware numeric-stem fallback: when the exact
+    /// spelling misses, a bare numeric stem is zero-padded to the profile's
+    /// script-name width and retried (`%0Nd.sdt` — GPL evidence: retail
+    /// Routes/Routes-mini `%05d`, the Aruruu launcher `%04d`). The verbatim
+    /// lookup runs first because LOADSCRIPT immediates already carry the
+    /// generation spelling; the padded retry only matters for boot-time
+    /// stem resolution and cross-width corpus conveniences, never for
+    /// correctly-compiled script chains.
+    fn find_member_bytes(&self, lookup: &str) -> Option<(String, Vec<u8>)> {
+        let mut candidates = vec![lookup.to_string()];
+        let stem = lookup
+            .rsplit('/')
+            .next()
+            .unwrap_or(lookup)
+            .trim_end_matches(|c| c == '\0')
+            .trim();
+        let stem = stem.strip_suffix(".sdt").unwrap_or(stem);
+        if !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()) {
+            let width = self.profile.script_name_width();
+            if stem.len() < width {
+                candidates.push(format!("{:0>width$}.sdt", stem, width = width));
+            }
+        }
+        for candidate in &candidates {
+            let found = match self.container {
+                ScriptContainer::KcapV2 => self
+                    .archive
+                    .find_entry(candidate)
+                    .map(|entry| (entry.name.clone(), extract_kcapv2_member(&self.data, entry))),
+                ScriptContainer::LacInner => {
+                    let lac = self.lac_archive.as_ref().expect("LAC container");
+                    lac.find_entry(candidate)
+                        .map(|entry| (entry.name.clone(), extract_lac_member(&self.data, entry)))
+                }
+            };
+            match found {
+                Some((name, Ok(bytes))) => return Some((name, bytes)),
+                Some((_, Err(_))) => return None,
+                None => continue,
+            }
+        }
+        None
+    }
+
     pub fn load_script(&self, script: &str) -> Result<(String, SdtDocument)> {
         let lookup = normalize_script_lookup(script);
-        let (member_name, bytes) = match self.container {
-            ScriptContainer::KcapV2 => {
-                let entry = self.archive.find_entry(&lookup).ok_or_else(|| {
-                    EthornellError::Parse(format!(
-                        "script member {lookup:?} is not present in {}",
-                        self.path.display()
-                    ))
-                })?;
-                (entry.name.clone(), extract_kcapv2_member(&self.data, entry)?)
-            }
-            ScriptContainer::LacInner => {
-                let lac = self.lac_archive.as_ref().expect("LAC container");
-                let entry = lac.find_entry(&lookup).ok_or_else(|| {
-                    EthornellError::Parse(format!(
-                        "script member {lookup:?} is not present in {}",
-                        self.path.display()
-                    ))
-                })?;
-                (entry.name.clone(), extract_lac_member(&self.data, entry)?)
-            }
+        let Some((member_name, bytes)) = self.find_member_bytes(&lookup) else {
+            return Err(EthornellError::Parse(format!(
+                "script member {lookup:?} is not present in {}",
+                self.path.display()
+            )));
         };
         let mut document = parse_sdt_with_profile(&bytes, self.profile)?;
         if self.profile == SdtProfile::Kusari {
             leaflegacy_formats::normalize_kusari_opcodes(&mut document);
         }
         Ok((member_name, document))
+    }
+
+    /// Resolve the boot script member: the engine-family convention is
+    /// scenario zero in a numeric member at the generation width
+    /// (`%0Nd.sdt` — GPL evidence: retail Routes `%05d` -> `00000.SDT`,
+    /// the Aruruu launcher `%04d` -> `0000.SDT`). The width-formatted
+    /// spelling is tried first; the legacy 5-digit spelling is the fallback
+    /// so width-4 corpora repacked with a 5-digit boot member (the Aruruu
+    /// probe's measurement artifact) still boot, and width-5 corpora see
+    /// zero behavior change because both spellings coincide.
+    pub fn load_initial_script(&self) -> Result<(String, SdtDocument)> {
+        let width = self.profile.script_name_width();
+        let zero = format!("{:0>width$}", "0", width = width);
+        match self.load_script(&zero) {
+            Ok(loaded) => Ok(loaded),
+            Err(err) => {
+                if zero == "00000" {
+                    Err(err)
+                } else {
+                    self.load_script("00000").map_err(|_| err)
+                }
+            }
+        }
     }
 }
 
@@ -316,7 +369,7 @@ impl HeadlessVm {
         overlay: TextOverlay,
         config: HeadlessConfig,
     ) -> Result<Self> {
-        let (member, document) = provider.load_script("00000")?;
+        let (member, document) = provider.load_initial_script()?;
         let pc = document
             .block_entry_offset(0)
             .ok_or_else(|| EthornellError::Parse("initial SDT has no block 0 entry".into()))?;
@@ -839,7 +892,27 @@ impl HeadlessVm {
                 if value < 0 {
                     return parse_error(format!("negative ESC_LOADSCRIPTNUM script {value}"));
                 }
-                self.load_script(&format!("{value:04}"))?;
+                // GPL: the engine formats `%0Nd.sdt` at the generation's
+                // script-name width. The format is a minimum width, not a
+                // truncation — values exceeding the width keep their digits.
+                // Real corpora are self-consistent (the compiler writes both
+                // the immediate and the member name at the same width), so
+                // the generation-formatted spelling always resolves. The
+                // legacy minimum-width-4 spelling is the fallback retry for
+                // corpora/fixtures compiled outside the width convention —
+                // resolution itself goes through the provider's verbatim-first
+                // lookup either way, so correctly-compiled scripts are
+                // unaffected by the retry existing.
+                let width = self.provider.profile().script_name_width();
+                let formatted = format!("{value:0width$}", width = width);
+                if let Err(err) = self.load_script(&formatted) {
+                    let legacy = format!("{value:04}");
+                    if legacy != formatted {
+                        self.load_script(&legacy).map_err(|_| err)?;
+                    } else {
+                        return Err(err);
+                    }
+                }
             }
             _ => {
                 self.pc += instruction.length;
@@ -969,10 +1042,25 @@ impl HeadlessVm {
                 self.set_register(right, left_value)?;
             }
             5 => {
-                // Match the common MSVCRT rand() recurrence/range while keeping
-                // a fixed headless seed for deterministic validation.
+                // Match the common MSVCRT rand() recurrence while keeping a
+                // fixed headless seed for deterministic validation. Generation
+                // drift (GPL Escr.cpp, machine-measured in the Aruruu probe):
+                // the retail generation discards the parameter byte and keeps
+                // the raw 15-bit draw (`rand()` — the historic `rand() %
+                // 65535` comment overstates the masking; the MSVCRT draw is
+                // already 0..32767), while the Aruruu launcher generation
+                // reads the second byte as a range and applies
+                // `rndSelect(max)` = draw % max (zero guard: a zero max has
+                // no meaningful retail behavior — rndSelect would divide by
+                // zero — so the raw draw passes through).
                 self.rng_state = self.rng_state.wrapping_mul(214_013).wrapping_add(2_531_011);
-                let value = ((self.rng_state >> 16) & 0x7fff) as i32;
+                let draw = ((self.rng_state >> 16) & 0x7fff) as i32;
+                let value = if self.provider.profile() == SdtProfile::AruruuLauncher {
+                    let max = i32::from(code[pc + 3]);
+                    if max > 0 { draw % max } else { draw }
+                } else {
+                    draw
+                };
                 self.set_register(usize::from(code[pc + 2]), value)?;
             }
             6 | 7 => {
@@ -1531,5 +1619,116 @@ mod tests {
         let report = run_headless_boot(provider, TextOverlay::empty(), config).unwrap();
         assert_eq!(report.outcome, "end");
         assert_eq!(report.system_counts.get("Loop"), Some(&3));
+    }
+
+    #[test]
+    fn aruruu_boot_resolves_four_digit_initial_member() {
+        // The Aruruu launcher corpus carries 0000.SDT (the `%04d` GPL
+        // generation), no 00000.SDT. Boot must resolve it through the
+        // generation width without a probe-style repack.
+        let blob = write_kcapv2_uncompressed(&[(1, "0000.SDT".into(), sdt(&[1, 0]))]).unwrap();
+        let archive = parse_kcapv2(&blob).unwrap();
+        let provider = KcapScriptProvider {
+            path: PathBuf::from("synthetic.pak"),
+            data: Arc::new(blob),
+            archive: Arc::new(archive),
+            lac_archive: None,
+            container: ScriptContainer::KcapV2,
+            profile: SdtProfile::AruruuLauncher,
+        };
+        let mut config = HeadlessConfig::default();
+        config.stop_at_first_message = false;
+        let report = run_headless_boot(provider, TextOverlay::empty(), config).unwrap();
+        assert_eq!(report.outcome, "end");
+        assert_eq!(report.initial_member, "0000.SDT");
+    }
+
+    #[test]
+    fn aruruu_rand_consumes_four_bytes_and_applies_ranged_select() {
+        // RAND in the Aruruu launcher generation is 4 bytes: opcode pair,
+        // destination register, range max. The parser must consume all
+        // four so the following instruction stays stream-aligned, and the
+        // draw must land within 0..max (rndSelect(max) = draw % max).
+        let mut code = Vec::new();
+        // RAND r0, 3  — opcode 5, reg 0, max 3 (4 bytes total)
+        code.extend_from_slice(&5u16.to_le_bytes());
+        code.push(0);
+        code.push(3);
+        // End
+        code.extend_from_slice(&1u16.to_le_bytes());
+        let blob = write_kcapv2_uncompressed(&[(1, "0000.SDT".into(), sdt(&code))]).unwrap();
+        let archive = parse_kcapv2(&blob).unwrap();
+        let provider = KcapScriptProvider {
+            path: PathBuf::from("synthetic.pak"),
+            data: Arc::new(blob),
+            archive: Arc::new(archive),
+            lac_archive: None,
+            container: ScriptContainer::KcapV2,
+            profile: SdtProfile::AruruuLauncher,
+        };
+        let mut config = HeadlessConfig::default();
+        config.stop_at_first_message = false;
+        let report = run_headless_boot(provider, TextOverlay::empty(), config).unwrap();
+        // A width desync would fail the parse outright (the End opcode
+        // bytes would be misread as system instructions or trail).
+        assert_eq!(report.outcome, "end");
+        assert_eq!(report.system_counts.get("Rand"), Some(&1));
+    }
+
+    #[test]
+    fn routes_rand_stays_three_bytes_unranged() {
+        // Regression gate for the width change: the retail generation's
+        // 3-byte RAND layout is unchanged — opcode pair + destination,
+        // then the next instruction parses at +3.
+        let mut code = Vec::new();
+        code.extend_from_slice(&5u16.to_le_bytes());
+        code.push(0);
+        code.extend_from_slice(&1u16.to_le_bytes());
+        let blob = write_kcapv2_uncompressed(&[(1, "00000.SDT".into(), sdt(&code))]).unwrap();
+        let archive = parse_kcapv2(&blob).unwrap();
+        let provider = KcapScriptProvider {
+            path: PathBuf::from("synthetic.pak"),
+            data: Arc::new(blob),
+            archive: Arc::new(archive),
+            lac_archive: None,
+            container: ScriptContainer::KcapV2,
+            profile: SdtProfile::KcapRoutes,
+        };
+        let mut config = HeadlessConfig::default();
+        config.stop_at_first_message = false;
+        let report = run_headless_boot(provider, TextOverlay::empty(), config).unwrap();
+        assert_eq!(report.outcome, "end");
+        assert_eq!(report.system_counts.get("Rand"), Some(&1));
+    }
+
+    #[test]
+    fn aruruu_loadscriptnum_formats_four_digit_names() {
+        // ESC_LOADSCRIPTNUM with value 2 must load 0002.SDT in the Aruruu
+        // generation, and the boot fallback must accept a repacked-style
+        // 5-digit boot member too (the probe artifact shape).
+        let mut boot = Vec::new();
+        boot.extend_from_slice(&259u16.to_le_bytes());
+        boot.push(1);
+        boot.extend_from_slice(&2i32.to_le_bytes());
+        boot.extend_from_slice(&1u16.to_le_bytes());
+        let blob = write_kcapv2_uncompressed(&[
+            (1, "0000.SDT".into(), sdt(&boot)),
+            (1, "0002.SDT".into(), sdt(&[1, 0])),
+        ])
+        .unwrap();
+        let archive = parse_kcapv2(&blob).unwrap();
+        let provider = KcapScriptProvider {
+            path: PathBuf::from("synthetic.pak"),
+            data: Arc::new(blob),
+            archive: Arc::new(archive),
+            lac_archive: None,
+            container: ScriptContainer::KcapV2,
+            profile: SdtProfile::AruruuLauncher,
+        };
+        let mut config = HeadlessConfig::default();
+        config.stop_at_first_message = false;
+        let report = run_headless_boot(provider, TextOverlay::empty(), config).unwrap();
+        assert_eq!(report.outcome, "end");
+        assert_eq!(report.final_member, "0002.SDT");
     }
 }

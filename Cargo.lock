@@ -1105,6 +1105,7 @@ dependencies = [
  "byteorder",
  "encoding_rs",
  "flate2",
+ "image",
  "leaflegacy-core",
  "serde",
 ]
@@ -1148,6 +1149,7 @@ dependencies = [
  "clap",
  "cpal",
  "gilrs",
+ "leaflegacy-formats",
  "leaflegacy-present",
  "leaflegacy-runtime",
  "serde",
@@ -1179,6 +1181,7 @@ name = "leaflegacy-vm"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "encoding_rs",
  "image",
  "leaflegacy-core",
  "leaflegacy-formats",

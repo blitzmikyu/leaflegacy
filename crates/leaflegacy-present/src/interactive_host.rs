@@ -42,6 +42,11 @@ pub struct InteractiveConfig {
     /// open rather than silently running untranslated. None runs the
     /// original script text.
     pub pack: Option<PathBuf>,
+    /// Explicit generation descriptor forwarded to the session. Required
+    /// for Aruruu-generation corpora — the LAC container auto-detection
+    /// misfires on them (probe-measured); see
+    /// `SessionConfig::profile_override`.
+    pub profile_override: Option<leaflegacy_formats::SdtProfile>,
 }
 
 pub enum FrameOutcome {
@@ -124,6 +129,7 @@ impl InteractiveHost {
             max_instructions: 200_000,
             max_frames: 500_000,
             msg_wait: config.msg_wait,
+            profile_override: config.profile_override,
             ..SessionConfig::default()
         };
         // Translation-pack mounting: the overlay resolution seam. The

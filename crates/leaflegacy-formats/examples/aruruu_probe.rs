@@ -31,7 +31,11 @@ fn main() {
             }
         };
         println!("=== {} ({} bytes)", path.display(), data.len());
-        for profile in [SdtProfile::KcapRoutes, SdtProfile::Kusari] {
+        for profile in [
+            SdtProfile::KcapRoutes,
+            SdtProfile::Kusari,
+            SdtProfile::AruruuLauncher,
+        ] {
             match parse_sdt_with_profile(&data, profile) {
                 Ok(document) => {
                     let mut use_counts: BTreeMap<String, u64> = BTreeMap::new();

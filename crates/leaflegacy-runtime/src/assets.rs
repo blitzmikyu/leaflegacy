@@ -182,6 +182,26 @@ pub fn background_archive(cg_type: i32) -> &'static str {
     if cg_type == 0 { "BAK.PAK" } else { "GRP.PAK" }
 }
 
+/// Whether the Kusari `B%03d` background family is present in the open
+/// archives. Corpus-measured generation evidence: Kusari EVENTCG.PAK
+/// carries B-stems; the Aruruu fan-disc generation (both pieces) ships
+/// the retail Routes `s%05d`/`v%05d`/`h%05d` stems inside EVENTCG.PAK
+/// instead (S00000/S03820/V00000 measured in both trees). The families
+/// are letter-disjoint, so presence-probing the B family is exact — no
+/// corpus mixes them.
+fn kusari_b_family(resources: &LeafResources) -> bool {
+    resources
+        .archive("EVENTCG.PAK")
+        .map(|archive| {
+            archive
+                .archive()
+                .entries
+                .iter()
+                .any(|entry| entry.name.to_ascii_uppercase().starts_with('B'))
+        })
+        .unwrap_or(false)
+}
+
 pub fn read_background(
     resources: &mut LeafResources,
     cg_type: i32,
@@ -189,36 +209,46 @@ pub fn read_background(
     main_tone: i32,
 ) -> Result<Option<RoutedImage>> {
     if lac_generation(resources) {
-        // GPL Kusari graphic.cpp g_disp: type 0 backgrounds are
-        // B%03d%d%02d (hundreds digit group, tone digit, low pair) in
-        // EVENTCG.PAK with a tone-0 fallback when the toned variant is
-        // absent; types 1/2 are v%04d%02d / h%04d%02d event CG.
         if bak_no < 0 {
             return Ok(None);
         }
-        let stem = match cg_type {
-            0 => {
-                let toned = format!("B{:03}{}{:02}", bak_no / 100, main_tone.max(0), bak_no % 100);
-                if main_tone > 0 {
-                    let candidate = format!("{toned}.LGF");
-                    let present = resources
-                        .archive("EVENTCG.PAK")
-                        .and_then(|archive| archive.entry(&candidate))
-                        .is_some();
-                    if present {
-                        toned
+        if kusari_b_family(resources) {
+            // GPL Kusari graphic.cpp g_disp: type 0 backgrounds are
+            // B%03d%d%02d (hundreds digit group, tone digit, low pair) in
+            // EVENTCG.PAK with a tone-0 fallback when the toned variant is
+            // absent; types 1/2 are v%04d%02d / h%04d%02d event CG.
+            let stem = match cg_type {
+                0 => {
+                    let toned = format!("B{:03}{}{:02}", bak_no / 100, main_tone.max(0), bak_no % 100);
+                    if main_tone > 0 {
+                        let candidate = format!("{toned}.LGF");
+                        let present = resources
+                            .archive("EVENTCG.PAK")
+                            .and_then(|archive| archive.entry(&candidate))
+                            .is_some();
+                        if present {
+                            toned
+                        } else {
+                            format!("B{:03}0{:02}", bak_no / 100, bak_no % 100)
+                        }
                     } else {
-                        format!("B{:03}0{:02}", bak_no / 100, bak_no % 100)
+                        toned
                     }
-                } else {
-                    toned
                 }
-            }
-            1 => format!("v{:04}{:02}", bak_no / 100, bak_no % 100),
-            2 => format!("h{:04}{:02}", bak_no / 100, bak_no % 100),
-            _ => return Ok(None),
+                1 => format!("v{:04}{:02}", bak_no / 100, bak_no % 100),
+                2 => format!("h{:04}{:02}", bak_no / 100, bak_no % 100),
+                _ => return Ok(None),
+            };
+            return read_image_with_extensions(resources, "EVENTCG.PAK", &stem).map(Some);
+        }
+        // Aruruu-generation LAC corpus: retail Routes stem shapes inside
+        // EVENTCG.PAK. The archive routing still remaps BAK/GRP lookups
+        // to the LAC archives (route_archive), so the Routes-generation
+        // stem formatting below resolves unchanged.
+        let Some(stem) = background_member_stem(cg_type, bak_no, main_tone) else {
+            return Ok(None);
         };
-        return read_image_with_extensions(resources, "EVENTCG.PAK", &stem).map(Some);
+        return read_image_with_extensions(resources, background_archive(cg_type), &stem).map(Some);
     }
     let Some(stem) = background_member_stem(cg_type, bak_no, main_tone) else {
         return Ok(None);
