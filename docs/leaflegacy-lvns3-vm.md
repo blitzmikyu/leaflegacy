@@ -136,11 +136,14 @@ The execution core is done. Remaining lanes, in dependency order:
    implementation: several visual helper functions are documented by
    their dispatch shape, not yet by their pixel semantics.
 2. **KNJ font renderer**: `KNJ_ALL.KNJ` (199,368 bytes) is the bitmap
-   glyph plane the message interpreter's u16 glyph codes index. The glyph
-   table decode is implemented; the bitmap rendering is a bounded
-   follow-up — the font format was not yet reverse-engineered in this
-   lane (the glyph-printer `FUN_00414540` decompile is the starting
-   point). Scope estimate: small — one bitmap format + the blit.
+   glyph plane the message interpreter's u16 glyph codes index. **Format
+   reversed and implemented** in this lane (`leaflegacy-formats knj.rs`):
+   72-byte fixed glyph records — 24×24 1bpp row-major MSB-first, zero
+   bits are ink — indexed exactly like the thfont.tbl glyph table
+   (199,368 / 72 = exactly 2,769 glyphs against the 2,771-entry table;
+   visual verification renders the 「 corner bracket shape cleanly).
+   The remaining work is the blit/color composition in the compositor
+   lane, not the format.
 3. **CD-audio layer**: the discs are mixed-mode with 30+ CD-DA tracks.
    Retail programs MCI track playback (0x80/0x88 with lead-in offset
    arithmetic in `FUN_00401230` — the minute/second frame adjustment is
