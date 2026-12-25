@@ -20,7 +20,6 @@
 use crate::host::{FrameOutcome, InteractiveConfig, InteractiveHost};
 use leaflegacy_present::frame::{Frame, ScaleMode, scale_frame};
 use leaflegacy_present::input::{InputFrame, PointerState};
-use leaflegacy_present::touch::{RawTouch, TouchGesture, TouchRecognizer};
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
@@ -43,42 +42,12 @@ struct HostState {
     keys: KeyHeld,
     scale_mode: ScaleMode,
     status: String,
-    /// The platform-neutral gesture recognizer (leaflegacy-present).
-    /// Java forwards raw multi-touch events with both-finger average
-    /// coordinates and the uptimeMillis clock; disambiguation — tap vs
-    /// double-tap vs drag vs cancellation — happens here on the pump
-    /// thread, keeping semantic authority host-neutral exactly as the
-    /// input.rs contract prescribes.
-    recognizer: TouchRecognizer,
-    /// Latest uptimeMillis-domain clock observation — fed by touch events
-    /// and by `nativeTouchClock` once per pump so the recognizer's
-    /// deferred resolutions (double-tap window expiry) advance in wall
-    /// time even during idle frames.
-    last_clock_ms: u64,
-}
-
-/// Map one resolved recognizer effect onto the InputFrame surface.
-/// Centralized so both the event-drain path and the per-frame tick path
-/// apply identical semantics.
-fn apply_gesture(gesture: TouchGesture, input: &mut InputFrame, click_edge: &mut bool) {
-    match gesture {
-        TouchGesture::Tap => *click_edge = true,
-        TouchGesture::Menu => input.menu_edge = true,
-        TouchGesture::Backlog => input.backlog_edge = true,
-        TouchGesture::ScrollUp => input.up_edge = true,
-        TouchGesture::ScrollDown => input.down_edge = true,
-        TouchGesture::Reset => {}
-    }
 }
 
 #[derive(Debug, Clone)]
 enum InputEvent {
     Key { keycode: i32, pressed: bool },
-    /// A raw touch observation. `avg` is the two-finger average position
-    /// for chord events (SecondDown/Move while two fingers are down),
-    /// the pressing finger position otherwise. `at_ms` is the platform
-    /// uptimeMillis clock at event time.
-    Touch { x: f32, y: f32, kind: TouchKind, at_ms: u64 },
+    Touch { x: f32, y: f32, kind: TouchKind },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,8 +56,6 @@ enum TouchKind {
     Up,
     Move,
     SecondDown,
-    SecondUp,
-    Cancel,
 }
 
 #[derive(Debug, Default)]
@@ -214,8 +181,6 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
                 keys: KeyHeld::default(),
                 scale_mode: SCALE_MODE,
                 status: "running".to_string(),
-                recognizer: TouchRecognizer::new(),
-                last_clock_ms: 0,
             })));
             TERMINAL.store(false, Ordering::Relaxed);
             0
@@ -340,10 +305,7 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
 
 /// Touch production. x/y are in engine-viewport coordinates — the Java
 /// layer has already mapped through the presentation scale rect, which it
-/// reads back through nativeScaleRect. For two-finger chord events the
-/// coordinates are the two-finger average (the recognizer's drag input);
-/// `at_ms` is the uptimeMillis clock at event time so the recognizer's
-/// double-tap timing is the platform's, not the pump cadence's.
+/// reads back through nativeScaleRect.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_nativeTouchEvent(
     _env: JNIEnv,
@@ -351,7 +313,6 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
     x: jni::sys::jfloat,
     y: jni::sys::jfloat,
     kind: jint,
-    at_ms: jni::sys::jlong,
 ) {
     let mut guard = HOST.lock().unwrap();
     if let Some(state) = guard.as_mut() {
@@ -359,11 +320,9 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
             0 => TouchKind::Down,
             1 => TouchKind::Up,
             2 => TouchKind::Move,
-            4 => TouchKind::SecondUp,
-            5 => TouchKind::Cancel,
             _ => TouchKind::SecondDown,
         };
-        state.pending.push(InputEvent::Touch { x, y, kind, at_ms: at_ms.max(0) as u64 });
+        state.pending.push(InputEvent::Touch { x, y, kind });
     }
 }
 
@@ -392,16 +351,12 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
 }
 
 /// One vsync pump. Returns 1 while the session runs, 0 when it reached a
-/// terminal state — the Java lane finishes the activity. `now_ms` is the
-/// platform uptimeMillis clock at pump time: the gesture recognizer's
-/// deferred resolutions advance in wall time even during idle frames
-/// (no touch events), which is what makes the double-tap window expire.
+/// terminal state — the Java lane finishes the activity.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_nativePump(
     _env: JNIEnv,
     _class: JClass,
     wall_delta_ms: jni::sys::jdouble,
-    now_ms: jni::sys::jlong,
 ) -> jint {
     let mut guard = HOST.lock().unwrap();
     let Some(state) = guard.as_mut() else {
@@ -415,9 +370,6 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
     let mut input = InputFrame::default();
     let mut pointer_pos: Option<(f32, f32)> = None;
     let mut click_edge = false;
-    // The wall clock moves forward every pump even with no touch input;
-    // event timestamps refine it within the frame.
-    let mut last_touch_at_ms = (now_ms.max(0) as u64).max(state.last_clock_ms);
     let events = std::mem::take(&mut state.pending);
     for event in events {
         match event {
@@ -431,32 +383,15 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
                     _ => {}
                 }
             }
-            InputEvent::Touch { x, y, kind, at_ms } => {
+            InputEvent::Touch { x, y, kind } => {
                 pointer_pos = Some((x, y));
-                let raw = match kind {
-                    TouchKind::Down => Some(RawTouch::Down { x, y }),
-                    TouchKind::SecondDown => Some(RawTouch::SecondDown { x, y }),
-                    TouchKind::Move => Some(RawTouch::Move { x, y }),
-                    TouchKind::SecondUp => Some(RawTouch::SecondUp),
-                    TouchKind::Up => Some(RawTouch::Up),
-                    TouchKind::Cancel => Some(RawTouch::Cancel),
-                };
-                if let Some(raw) = raw {
-                    for gesture in state.recognizer.feed(raw, at_ms) {
-                        apply_gesture(gesture, &mut input, &mut click_edge);
-                    }
+                match kind {
+                    TouchKind::Up => click_edge = true,
+                    TouchKind::SecondDown => input.backlog_edge = true,
+                    _ => {}
                 }
-                last_touch_at_ms = at_ms;
             }
         }
-    }
-    // The recognizer's deferred resolutions (the backlog edge of a lone
-    // two-finger tap expires its double-tap window; overlong chord
-    // disqualification) advance in wall time even when no touch event
-    // arrived this frame — tick with the latest observed clock.
-    state.last_clock_ms = last_touch_at_ms;
-    for gesture in state.recognizer.tick(last_touch_at_ms) {
-        apply_gesture(gesture, &mut input, &mut click_edge);
     }
     // Held/edge keyboard surface: F1/F5 are edge-triggered, consumed once.
     input.ctrl_skip_held = state.keys.ctrl;
