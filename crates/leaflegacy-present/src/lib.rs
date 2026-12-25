@@ -30,6 +30,7 @@ pub mod input;
 pub mod interactive_host;
 pub mod pad;
 pub mod session_host;
+pub mod touch;
 pub mod visual;
 
 pub use frame::{Frame, ScaleMode, scale_frame};

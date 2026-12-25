@@ -64,7 +64,7 @@ public final class LeaflegacyActivity extends Activity implements SurfaceHolder.
                     deltaMs = 100.0;
                 }
                 LeaflegacyNative.nativeAudioPump(deltaMs);
-                int running = LeaflegacyNative.nativePump(deltaMs);
+                int running = LeaflegacyNative.nativePump(deltaMs, SystemClock.uptimeMillis());
                 if (running == 0) {
                     terminal = true;
                     Log.i(TAG, "session terminal: " + LeaflegacyNative.nativeStatus());
@@ -172,13 +172,16 @@ public final class LeaflegacyActivity extends Activity implements SurfaceHolder.
 
     // ---- input production -------------------------------------------------
     //
-    // The mapping table of docs/presentation-module.md §5:
-    //   tap / confirm button / enter / left-click   -> accept_edge
-    //   escape / pad cancel / two-finger tap         -> cancel_edge (backlog close)
+    // The mapping table of docs/presentation-module.md §5, extended by the
+    // 2026-12-24 gesture-alignment lane (leaflegacy-present touch.rs):
+    //   tap / confirm button / enter / left-click   -> accept_edge (pointer click)
+    //   escape / pad cancel                          -> cancel_edge (backlog close)
     //   ctrl held / pad R1-L2                        -> ctrl_skip_held
     //   F5 / pad select                              -> read_skip_edge
     //   F1 / pad Y-L1 / two-finger tap               -> backlog_edge
-    //   F2/F3                                          -> save_edge/load_edge
+    //   two-finger double-tap / pad Start            -> menu_edge (system menu)
+    //   two-finger vertical drag                     -> up_edge/down_edge (backlog wheel)
+    //   F2/F3                                        -> save_edge/load_edge
     //   dpad/stick directions                        -> up_edge/down_edge
     //
     // Gamepad compat (AGENTS.md): MuMu's virtual pad can report unstable
@@ -257,30 +260,80 @@ public final class LeaflegacyActivity extends Activity implements SurfaceHolder.
         return handleTouch(event) || super.onTouchEvent(event);
     }
 
+    // ---- touch production -------------------------------------------------
+    //
+    // The recognizer contract (leaflegacy-present touch.rs): Java forwards
+    // raw multi-touch observations — it does NOT disambiguate. Semantics
+    // (tap vs double-tap vs drag vs cancellation) live Rust-side, mirroring
+    // the input.rs precedent that platform-neutral authority sits in the
+    // presentation module. What Java owes the recognizer:
+    //   - kind classification (down/up/move/second-down/second-up/cancel)
+    //   - for chord events, the TWO-FINGER AVERAGE position in engine space
+    //     (the recognizer's drag measurement input — matching the BGI
+    //     shell's averageY semantics)
+    //   - the uptimeMillis clock at event time (the double-tap window is
+    //     wall-clock, not pump-cadence)
+
+    private float scaleX(int[] rect, float surfaceX) {
+        return (surfaceX - rect[0]) / rect[2] * 800.0f;
+    }
+
+    private float scaleY(int[] rect, float surfaceY) {
+        return (surfaceY - rect[1]) / rect[3] * 600.0f;
+    }
+
+    /** Two-finger average position mapped into engine-viewport space. */
+    private void chordAverage(MotionEvent event, int[] rect, float[] out) {
+        float sumX = 0;
+        float sumY = 0;
+        int count = Math.min(event.getPointerCount(), 2);
+        for (int i = 0; i < count; i++) {
+            sumX += scaleX(rect, event.getX(i));
+            sumY += scaleY(rect, event.getY(i));
+        }
+        out[0] = sumX / count;
+        out[1] = sumY / count;
+    }
+
     private boolean handleTouch(MotionEvent event) {
         int[] rect = LeaflegacyNative.nativeScaleRect();
         if (rect.length < 4 || rect[2] <= 0 || rect[3] <= 0) {
             return false;
         }
-        float sx = event.getX();
-        float sy = event.getY();
-        // Map surface pixels into engine-viewport coordinates through the
-        // presentation rect (800x600 engine space).
-        float vx = (sx - rect[0]) / rect[2] * 800.0f;
-        float vy = (sy - rect[1]) / rect[3] * 600.0f;
+        float vx = scaleX(rect, event.getX());
+        float vy = scaleY(rect, event.getY());
+        long now = SystemClock.uptimeMillis();
+        float[] avg = new float[2];
         int action = event.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
-                LeaflegacyNative.nativeTouchEvent(vx, vy, 0);
+                LeaflegacyNative.nativeTouchEvent(vx, vy, 0, now);
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
-                LeaflegacyNative.nativeTouchEvent(vx, vy, 3);
+                if (event.getPointerCount() == 2) {
+                    chordAverage(event, rect, avg);
+                    LeaflegacyNative.nativeTouchEvent(avg[0], avg[1], 3, now);
+                }
+                return true;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (event.getPointerCount() == 2) {
+                    chordAverage(event, rect, avg);
+                    LeaflegacyNative.nativeTouchEvent(avg[0], avg[1], 4, now);
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
-                LeaflegacyNative.nativeTouchEvent(vx, vy, 2);
+                if (event.getPointerCount() >= 2) {
+                    chordAverage(event, rect, avg);
+                    LeaflegacyNative.nativeTouchEvent(avg[0], avg[1], 2, now);
+                } else {
+                    LeaflegacyNative.nativeTouchEvent(vx, vy, 2, now);
+                }
                 return true;
             case MotionEvent.ACTION_UP:
-                LeaflegacyNative.nativeTouchEvent(vx, vy, 1);
+                LeaflegacyNative.nativeTouchEvent(vx, vy, 1, now);
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                LeaflegacyNative.nativeTouchEvent(vx, vy, 5, now);
                 return true;
             default:
                 return false;

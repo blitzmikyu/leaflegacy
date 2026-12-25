@@ -165,10 +165,6 @@ pub unsafe extern "system" fn Java_com_xmoezzz_ethornell_LeaflegacyNative_native
         // the field exists for the desktop lane. Android runs original
         // text until the launcher wires it.
         pack: None,
-        // Generation-descriptor pass-through is launcher-side Java work
-        // exactly like the pack seam; Android onboards the auto-detected
-        // generations until the launcher wires explicit profile selection.
-        profile_override: None,
     };
     match InteractiveHost::open(&config) {
         Ok(host) => {
