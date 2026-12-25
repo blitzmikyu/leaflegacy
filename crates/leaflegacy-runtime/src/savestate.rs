@@ -148,7 +148,22 @@ pub struct SaveSlotData {
     /// load in a fresh process resumes identical skip behavior even when
     /// the host mounts a different/older save_99).
     pub read_blocks: Vec<(u32, Vec<u32>)>,
+    /// Kusari-generation save thumbnail (GPL saveBmp 120×90 24bpp,
+    /// captured off the game frame at write time and composited into the
+    /// data-window row): RGB bytes, 120*90*3. Optional for backward
+    /// compatibility with pre-thumbnail saves — absent/short payloads
+    /// degrade to the empty-cell art exactly like retail's NO PICTURE.
+    #[serde(default)]
+    pub thumbnail_rgb: Option<Vec<u8>>,
+    /// SETCHAPTER title at save time (GPL save_head.chapter) — the
+    /// data-window TITLE line. Empty when the script never set one.
+    #[serde(default)]
+    pub chapter_title: String,
 }
+
+/// Kusari thumbnail dimensions (GPL thumbnailW/thumbnailH).
+pub const SAVE_THUMBNAIL_W: u32 = 120;
+pub const SAVE_THUMBNAIL_H: u32 = 90;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneSaveData {

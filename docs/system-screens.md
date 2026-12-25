@@ -4,10 +4,12 @@ Status: architecture surveyed + first implementation lane (Routes-generation
 save/load/system-menu) implemented and interactively validated 2026-12-24;
 **increment 2 (font14 UI text, overwrite-confirm validation, TEXT OFF
 behavioral completion, sidebar-type panel behavior, hover-highlight art,
-Kusari art survey) implemented and validated the same day**. This document
+Kusari art survey) implemented and validated the same day; increment 3
+(the Kusari art binding + MAINFONT/SYSTEMFONT decode) implemented and
+validated 2026-12-25 — §9**. This document
 is the design the implementation lanes follow: what the native screens ARE
 per generation, the engine-vs-host split, and what transfers across
-generations. Sections 7/8 record the validation evidence.
+generations. Sections 7/8/9 record the validation evidence.
 
 ## 1. The user-facing gap
 
@@ -446,6 +448,136 @@ plumbing does not transfer — Kusari UI text needs its own FNT decode
   per-generation layout re-measurement, the larger config screen, and
   the undecoded MAINFONT/SYSTEMFONT format. The modal machine reuses
   generation-neutrally as designed.
+
+## 9. Increment 3 — the Kusari art binding + the font question closed (2026-12-25)
+
+Evidence in `evidence/system-screens-0003/` (gitignored local). The §8.6
+transfer boundary — "implementation is a real lane, not a trivial transfer"
+— closed in roughly the predicted effort, with the font question resolving
+COMPLETE rather than bounded-hard as feared.
+
+### 9.1 The architecture divergence the survey could not see
+
+The GPL 鎖 mirror (cloned fresh to scratch; saveWnd.cpp/systemWnd.cpp read
+in full) settles the generation's shape decisively: **there is no root
+system menu in the LAC generation**. Routes' sys0101 menu tree simply does
+not exist — save/load are independent exec modes entered directly from the
+in-window msgBtn chrome or the native menu bar (system.cpp ID_SAVEEXEC/
+ID_LOADEXEC/ID_CONFIG construct `new SaveWnd(mode)` / `new OptionMode`
+against the event/select exec modes; msgWnd.cpp CheckButton does the same
+for the msgBtn row). The modal machine implemented for Routes therefore
+does NOT transfer as a navigation tree — what transfers is the modal
+discipline (suspend-while-open, cancel unwinds, confirm strips consume
+first, dim-the-snapshot compositing). The implementation reflects this
+honestly: `kusari_menu.rs` is a generation-specific state machine
+(SaveGrid/LoadGrid/Option screens, no Menu screen), and the host
+`menu_edge` in bottom-window sessions opens the LOAD grid directly — the
+closest retail affordance to the Routes right-click.
+
+### 9.2 The data window (GPL SaveWnd) — implemented complete
+
+Single-column five-row layout (not the Routes 2×5 grid), paging by fives
+through prev/next arrows plus a ten-position page-shortcut digit row,
+50 slots total. Every constant GPL-source-measured: rows at (20, 18+100i)
+686×96, hit rect x 20..706, arrows (22/190, 528), shortcut row x 286+42j,
+RETURN (709,565). Cell content: the constructor-snapshot thumbnail
+(GPL saveBmp — implemented as a savestate extension: the frame captured
+when the window opens, downscaled 120×90, persisted in the save file as
+an optional backward-compatible field), slot digits/SAVENEW/timestamps
+out of the SAVEFONT digit sheet (exact sheet-row layout measured off the
+decoded art), the 30-byte preview and the SETCHAPTER chapter line (the
+chapter title extended into the save format the same way). Confirm flow
+is in-place at the row — yes/no buttons plus the SAVECONFIRM strip at
+GPL-measured positions, with the maskWnd dim covering everything except
+the row being confirmed. Empty slots write direct; load clicks on empty
+rows are inert; the overwrite/load confirm cancel/confirm asymmetry is
+probe-validated exactly like the Routes increment-2 lane.
+
+### 9.3 The OPTION screen — implemented as far as a hosted runtime honestly can
+
+The full GPL OptionMode surface: five meters (text speed/auto/bgm/voice/se)
+with the exact GPL click quantization `((x−326)/13+1)/2` clamped 10;
+16 checkboxes at the GPL checkBtnOffset positions with the voice-bit
+side effects (character-bit edits force the radio to 個別/custom);
+voice-set radio applying the exact GPL bit patterns; screen-mode radio
+state-only (cosmetic in a hosted runtime); the INIT button raising its
+own yes/no confirm with YES resetting to the measured GPL defaults
+(msg_speed 5, auto 5, bgm 7, voice 8, se 8, msg_wnd_cls/g_effect_skip on,
+back_stop/all_skip off, voice bits 0..9 on) and NO preserving edits.
+Honest scope boundary: the edited state is engine state — the typewriter
+cadence/mixer scaling consumption is follow-up wiring documented in the
+module, because the 24px generation's cadence evidence is unmeasured and
+inventing the mapping would be fabrication.
+
+### 9.4 MAINFONT/SYSTEMFONT decode — the font question RESOLVED
+
+The blocking unknown from §8.6 fell completely. GPL msgWnd.cpp
+LoadFontData copies the members verbatim into byte arrays and
+OutputOutlineFont indexes them directly — the file IS the memory layout:
+8bpp fixed-grid cells, no header, CP932 lead/trail indexing (189 trails
+per lead, compaction 0xE0→−0x40/0xF0→−0x45), half-width glyphs in
+full-size cells at (c−0x20)+189×43 ASCII / (c−0x40)+189×43 kana. Values
+1..64 are fill intensity, 65..128 baked outline coverage — fill and
+outline in ONE plane, architecturally simpler than the Routes fd0/fk0
+split. Byte-exact validation: MAINFONT 4,790,016 = 8,316×24² exactly,
+SYSTEMFONT 1,197,504 = 8,316×12² exactly (the system font is 12px, not
+the 14px the reversing notes guessed — divisibility proof); hiragana あ
+and ASCII-A render pixel-perfect at the hypothesized offsets. The Rust
+decoder (`text/fnt.rs`) infers cell size from the payload length, so the
+same code consumes the Aruruu members whenever that lane wires them —
+the font question is no longer shared-open.
+
+Consequence beyond the menus: plate text, the nameplate, and menu cell
+text all shape through the retail bitmap glyphs now — the k-00-ingame
+capture shows crisp bitmap-rendered Japanese with the baked outline
+replacing every previous lane's fallback-TTF shapes. The width oracle
+carries the FNT advances so measure/paint stay in lockstep.
+
+### 9.4b GPL compositing corrections (the review pass)
+
+Reading the GPL Blt pipeline end-to-end surfaced two divergences from
+the Routes-idiom defaults the first implementation pass carried, both
+corrected before commit:
+
+1. **No global modal dim in this generation.** The Routes modal dims the
+   game snapshot ×2/5; GPL SaveWnd alpha-blends the backdrop art over
+   the scene composite (backColorBuf = background+characters, never the
+   plate) at full brightness — the backdrop's own scanline texture is
+   the darkening, visible in the final captures.
+2. **The message window is exec-mode-suppressed.** Retail never blits
+   the msgWnd while save/load/option own the frame — plate ink is
+   absent even inside the translucent scanlines, not composited-then-
+   covered. The composite suppresses plate/chrome while the Kusari
+   modal is open (same suppression discipline as TEXT OFF).
+3. **The confirm mask is a half-alpha black surface** (maskWnd.alpha
+   0.5) covering everything except the confirmed row — halved
+   brightness exactly, not the modal's ×2/5 factor.
+
+### 9.5 Validation
+
+- `leaflegacy-kusari-menu-probe` (headless engine-level): 15 captures,
+  hard assertions on every behavior above, capture-distinctness pairs.
+  Verdict: pass.
+- Routes regression oracle: exact-match after the full implementation —
+  64/64 captures byte-identical, 7/7 audio counters, 11/11 command rows.
+  The bottom-window dispatch keys on the presentation generation, so
+  Routes sessions structurally never touch the Kusari paths.
+- Unit tests: 144 runtime lib (was 121 at the kusari-presentation lane),
+  workspace green.
+
+### 9.6 Residuals (honest)
+
+Fade animations unmodeled (state selection is the validated behavior);
+button hover-state art rows resting-only (the cursor-flash row panel
+does composite); msgBtn in-window chrome non-interactive (host bindings
+open the screens); keyboard navigation unimplemented; OPTION behavioral
+consumption (cadence/volume) is state-only pending the generation's
+cadence evidence; pre-lane saves lack thumbnails/chapter (degrade to
+NO PICTURE exactly like retail); thumbnail downscale nearest-neighbor;
+Aruruu part-family identity unmeasured (the binding loads but is
+validated only against Kusari); the load grid opening on newest-save
+page matches GPL constructor semantics including the cursor initial
+position (hover stays host-driven).
 
 ## 6. What the next increments inherit
 

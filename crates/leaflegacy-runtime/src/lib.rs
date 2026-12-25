@@ -5,6 +5,7 @@ pub mod backlog;
 pub mod backlog_ui;
 pub mod boot;
 pub mod frame;
+pub mod kusari_menu;
 pub mod message_window;
 pub mod noise;
 pub mod resources;

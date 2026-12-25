@@ -1238,6 +1238,24 @@ pub struct LeafSession {
     /// chromeless fallback degrades like SystemImages on generations
     /// without this art family.
     system_menu_images: crate::system_menu::SystemMenuImages,
+    /// The game-frame snapshot captured when the Kusari data window
+    /// opened (GPL SaveWnd constructor saveBmp: the thumbnail source for
+    /// every slot written while the window is up). Composite capture at
+    /// open time — never re-captured per write, matching retail exactly.
+    kusari_menu_open_frame: Option<FrameBuffer>,
+    /// Kusari-generation modal state (GPL saveWnd/OptionMode exec modes).
+    /// Active only in bottom-window-generation sessions — the generation
+    /// has no root system menu, so host menu input opens the load grid
+    /// directly and the save/option screens are direct entries.
+    kusari_menu: crate::kusari_menu::KusariMenuState,
+    /// The GPARTS per-part art binding for the Kusari screens.
+    kusari_menu_images: crate::kusari_menu::KusariMenuImages,
+    /// LAC-generation fixed-grid bitmap fonts (GPL fontMain/fontSystem —
+    /// MAINFONT.FNT 24px / SYSTEMFONT.FNT 12px in GPARTS.PAK). Decoded at
+    /// open for bottom-window sessions; the message plate, nameplate,
+    /// and menu cell text shape through them instead of the fallback TTF.
+    kusari_main_font: Option<Arc<crate::text::FntFont>>,
+    kusari_system_font: Option<Arc<crate::text::FntFont>>,
     /// TEXT OFF state: the retail root menu's third button hides the
     /// message window until the next click. Modeled as a visibility
     /// latch the composite honors.
@@ -1279,6 +1297,29 @@ fn save_message_preview(text: &str, overlay: bool) -> String {
     // Overlay text has no retail analogue; the same cap applies.
     let _ = overlay;
     body.chars().take(30).collect()
+}
+
+/// The Kusari digit-sheet timestamp shape: GPL wsprintf timework
+/// "%4d %02d%02d %02d:%02d" — year digits, blank, mmdd, blank, hh:mm.
+/// Same UTC divergence documentation as format_save_date.
+fn format_save_date_kusari(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let secs = unix % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04} {m:02}{d:02} {:02}:{:02}",
+        secs / 3600,
+        (secs / 60) % 60
+    )
 }
 
 /// Format a unix timestamp for the save grid's DATE cell. Retail renders
@@ -1381,8 +1422,6 @@ impl LeafSession {
         )?;
         let system_images = SystemImages::load(&mut resources)?;
         let retail_font = retail_font.map(Arc::new);
-        let widths = WidthOracle::new(&font_data, retail_font.clone(), false)?;
-        let widths_overlay = WidthOracle::new(&font_data, retail_font.clone(), true)?;
 
         // Bottom-window-generation chrome: the Kusari msgWnd parts binding
         // loads for every bottom-window profile — the Aruruu GPARTS family
@@ -1393,6 +1432,38 @@ impl LeafSession {
         } else {
             None
         };
+        // Kusari-generation system screens + fonts, same bottom-window
+        // gate: the GPARTS saveWnd/OptionMode part family loads
+        // optional-degrading exactly like the window chrome, and the
+        // MAINFONT/SYSTEMFONT fixed-grid bitmap fonts decode through the
+        // GPL-validated FNT layer. Aruruu sessions probe the same members
+        // (the fan-disc generation shares the format lineage); absent
+        // members degrade to the fallback TTF exactly like the fd0/fk0
+        // miss path.
+        let kusari_menu_images = if bottom_window {
+            crate::kusari_menu::KusariMenuImages::load(&mut resources)
+        } else {
+            crate::kusari_menu::KusariMenuImages::load(&mut LeafResources::empty())
+        };
+        let (kusari_main_font, kusari_system_font) = if bottom_window {
+            let main = resources
+                .read_member("GPARTS.PAK", "MAINFONT.FNT")
+                .ok()
+                .and_then(|bytes| crate::text::FntFont::from_bytes_inferred(bytes).ok())
+                .map(Arc::new);
+            let system = resources
+                .read_member("GPARTS.PAK", "SYSTEMFONT.FNT")
+                .ok()
+                .and_then(|bytes| crate::text::FntFont::from_bytes_inferred(bytes).ok())
+                .map(Arc::new);
+            (main, system)
+        } else {
+            (None, None)
+        };
+        let widths = WidthOracle::new(&font_data, retail_font.clone(), false)?
+            .with_fnt(kusari_main_font.clone());
+        let widths_overlay = WidthOracle::new(&font_data, retail_font.clone(), true)?
+            .with_fnt(kusari_main_font.clone());
         let noise_pattern = if bottom_window {
             crate::assets::read_image(&mut resources, "GPARTS.PAK", "NOISEPATTERN.LGF")
                 .ok()
@@ -1496,6 +1567,11 @@ impl LeafSession {
                 let mut probe = LeafResources::open_selected_optional(game_directory, &[], &["GRP.PAK"])?;
                 crate::system_menu::SystemMenuImages::load(&mut probe)
             },
+            kusari_menu: crate::kusari_menu::KusariMenuState::default(),
+            kusari_menu_open_frame: None,
+            kusari_menu_images,
+            kusari_main_font,
+            kusari_system_font,
             text_hidden: false,
             pointer_position: None,
             winexec_requests: Vec::new(),
@@ -1629,6 +1705,44 @@ impl LeafSession {
     /// when not at a save point. Back-select slot 98 uses the same capture
     /// in retail; hosts use one API for both.
     pub fn capture_save(&self) -> Option<crate::savestate::SaveSlotData> {
+        self.capture_save_with_thumbnail(None)
+    }
+
+    /// The thumbnail-carrying capture variant: the caller passes the
+    /// current composite frame (the menu lanes capture it before opening
+    /// the modal — retail's saveBmp snapshots g_DibInf at constructor
+    /// time, i.e. the live game frame). The frame is box-downscaled to
+    /// the GPL 120×90 thumbnail exactly like retail's saveBmp.Blt
+    /// stretch — nearest-neighbor sampling is the documented
+    /// approximation (retail uses the GDI stretch blit; the difference
+    /// is invisible at this scale).
+    pub fn capture_save_with_thumbnail(
+        &self,
+        frame: Option<(&FrameBuffer)>,
+    ) -> Option<crate::savestate::SaveSlotData> {
+        let mut data = self.capture_save_impl()?;
+        if let Some(frame) = frame {
+            let mut rgb = vec![0u8; (crate::savestate::SAVE_THUMBNAIL_W * crate::savestate::SAVE_THUMBNAIL_H * 3) as usize];
+            let tw = crate::savestate::SAVE_THUMBNAIL_W;
+            let th = crate::savestate::SAVE_THUMBNAIL_H;
+            for y in 0..th {
+                for x in 0..tw {
+                    let sx = (x as u64 * frame.width as u64 / tw as u64) as usize;
+                    let sy = (y as u64 * frame.height as u64 / th as u64) as usize;
+                    let si = (sy * frame.width as usize + sx) * 4;
+                    let di = ((y * tw + x) * 3) as usize;
+                    rgb[di] = frame.rgba[si];
+                    rgb[di + 1] = frame.rgba[si + 1];
+                    rgb[di + 2] = frame.rgba[si + 2];
+                }
+            }
+            data.thumbnail_rgb = Some(rgb);
+        }
+        data.chapter_title = self.chapter_title.clone();
+        Some(data)
+    }
+
+    fn capture_save_impl(&self) -> Option<crate::savestate::SaveSlotData> {
         if !self.save_point_available() {
             return None;
         }
@@ -1708,6 +1822,8 @@ impl LeafSession {
             choice_presented: self.choice_presented,
             backlog: self.backlog.clone(),
             read_blocks,
+            thumbnail_rgb: None,
+            chapter_title: self.chapter_title.clone(),
         })
     }
 
@@ -1930,7 +2046,15 @@ impl LeafSession {
         if !self.save_point_available() {
             return Ok(None);
         }
-        let Some(data) = self.capture_save() else {
+        // Kusari data-window writes carry the constructor-snapshot
+        // thumbnail (GPL saveBmp); writes outside the modal — hotkeys,
+        // quicksave — capture without one exactly like before.
+        let data = if self.kusari_menu.is_open() {
+            self.capture_save_with_thumbnail(self.kusari_menu_open_frame.as_ref())
+        } else {
+            self.capture_save()
+        };
+        let Some(data) = data else {
             return Ok(None);
         };
         let Some(dir) = self.save_directory.clone() else {
@@ -2031,9 +2155,22 @@ impl LeafSession {
     // System-menu modal surface (GPL saveWnd/systemWnd exec modes).
     // ---------------------------------------------------------------
 
-    /// Whether the system-menu modal is open (any screen).
+    /// Whether the system-menu modal is open (any screen). The predicate
+    /// is generation-dispatched: bottom-window sessions run the Kusari
+    /// exec-mode machine (saveWnd/OptionMode) rather than the Routes
+    /// sys010x modal tree.
     pub fn system_menu_open(&self) -> bool {
-        self.system_menu.is_open()
+        if self.bottom_window_generation() {
+            self.kusari_menu.is_open()
+        } else {
+            self.system_menu.is_open()
+        }
+    }
+
+    /// Generation predicate shared by the modal dispatch — bottom-window
+    /// profiles (Kusari/Aruruu) run the LAC-generation screen binding.
+    fn bottom_window_generation(&self) -> bool {
+        self.profile.presentation() == leaflegacy_formats::PresentationGeneration::BottomWindow
     }
 
     pub fn system_menu_state(&self) -> &crate::system_menu::SystemMenuState {
@@ -2045,11 +2182,91 @@ impl LeafSession {
     /// like the backlog open gate; the menu also refuses to open while
     /// the backlog is open (retail's exec modes are exclusive).
     pub fn open_system_menu(&mut self) {
-        if self.outcome.is_some() || self.system_menu.is_open() || self.backlog_viewer.open {
+        if self.outcome.is_some() || self.system_menu_open() || self.backlog_viewer.open {
             return;
         }
-        self.system_menu.open();
+        if self.bottom_window_generation() {
+            // GPL discipline: no root menu exists in this generation.
+            // The host menu affordance opens the LOAD grid — the screen
+            // retail reaches through both the menu bar and the msgBtn
+            // chrome regardless of saveability (the save grid gates on
+            // the saveable state like retail's ID_SAVEEXEC exec-mode
+            // gate, which the host save binding invokes separately).
+            self.open_kusari_data_window(false);
+        } else {
+            self.system_menu.open();
+        }
         self.ui_revision += 1;
+    }
+
+    /// Shared data-window open: GPL constructor page discipline — the
+    /// grid opens at the page carrying the newest save. Also snapshots
+    /// the live game frame as the thumbnail source for writes, exactly
+    /// like the GPL constructor's saveBmp capture.
+    fn open_kusari_data_window(&mut self, saving: bool) {
+        let mut newest_slot = None;
+        let mut newest_time = 0u64;
+        for slot in 1..=crate::savestate::SAVE_SLOT_COUNT {
+            if let Some((unix, _)) = self.save_slot_info(slot) {
+                if unix >= newest_time {
+                    newest_time = unix;
+                    newest_slot = Some(slot);
+                }
+            }
+        }
+        // GPL constructor snapshot: saveBmp captures the live composite
+        // before the modal draws over it. The composite is recomputed
+        // here with the menu still closed — small cost at open time,
+        // exact retail semantics.
+        if saving {
+            if let Ok((frame, _, _)) = self.composite_frame() {
+                self.kusari_menu_open_frame = Some(frame);
+            }
+        }
+        self.kusari_menu.open_data_window(saving, newest_slot);
+    }
+
+    /// Bottom-window-generation save-grid entry — the msgBtn save-button
+    /// path. Gates on the saveable state exactly like retail's
+    /// ID_SAVEEXEC exec-mode switch (event/select modes only, which in
+    /// practice means parked at a player-wait edge).
+    pub fn open_kusari_save(&mut self) {
+        if !self.bottom_window_generation()
+            || self.outcome.is_some()
+            || self.system_menu_open()
+            || self.backlog_viewer.open
+        {
+            return;
+        }
+        if self.save_point_available() {
+            self.open_kusari_data_window(true);
+            self.ui_revision += 1;
+        }
+    }
+
+    /// Bottom-window-generation OPTION entry (GPL ID_CONFIG / msgBtn[2]).
+    pub fn open_kusari_option(&mut self) {
+        if !self.bottom_window_generation()
+            || self.outcome.is_some()
+            || self.system_menu_open()
+            || self.backlog_viewer.open
+        {
+            return;
+        }
+        self.kusari_menu.open_option();
+        self.ui_revision += 1;
+    }
+
+    /// Kusari modal state probe for hosts/tests.
+    pub fn kusari_menu_state(&self) -> &crate::kusari_menu::KusariMenuState {
+        &self.kusari_menu
+    }
+
+    /// Whether the LAC-generation bitmap fonts decoded at open — evidence
+    /// harnesses assert this rather than silently accepting fallback text
+    /// in a generation whose corpus guarantees the members.
+    pub fn kusari_fonts_present(&self) -> bool {
+        self.kusari_main_font.is_some()
     }
 
     /// Feed one frame of input into the system-menu modal. Mirrors the
@@ -2057,6 +2274,9 @@ impl LeafSession {
     /// the modal is open and swallows advance clicks. Executes confirmed
     /// save/load actions against the savestate surface.
     pub fn system_menu_input(&mut self, input: crate::system_menu::SystemMenuInput) -> bool {
+        if self.bottom_window_generation() {
+            return self.kusari_menu_input_impl(input);
+        }
         if !self.system_menu.is_open() {
             return false;
         }
@@ -2203,6 +2423,203 @@ impl LeafSession {
         changed
     }
 
+    /// Kusari-generation modal input — the saveWnd/OptionMode behavior
+    /// implementation. Mirrors the GPL selectExec/Exec semantics:
+    /// confirm strips consume clicks first (yes/no in-place), row clicks
+    /// write empty slots directly but raise the overwrite confirm on
+    /// occupied ones, page arrows/shortcuts re-page the grid, RETURN
+    /// closes back to gameplay. The OPTION screen edits engine config
+    /// state with the GPL side-effect discipline.
+    fn kusari_menu_input_impl(&mut self, input: crate::system_menu::SystemMenuInput) -> bool {
+        use crate::kusari_menu::{KusariConfirmKind, KusariScreen};
+        if !self.kusari_menu.is_open() {
+            return false;
+        }
+        if input.cancel_edge {
+            if self.kusari_menu.cancel() {
+                self.ui_revision += 1;
+                return true;
+            }
+        }
+        let Some((px, py)) = input.pointer else {
+            return false;
+        };
+        // Hover row bookkeeping for the cursor-flash panel.
+        if matches!(self.kusari_menu.screen, Some(KusariScreen::SaveGrid | KusariScreen::LoadGrid)) {
+            let hover = self.kusari_menu.hit_test_rows(px, py);
+            if hover != self.kusari_menu.hover_row {
+                self.kusari_menu.hover_row = hover;
+                self.ui_revision += 1;
+                if !input.pointer_click_edge {
+                    return true;
+                }
+            }
+        }
+        if !input.pointer_click_edge {
+            return false;
+        }
+        self.ui_revision += 1;
+
+        // Confirm strips consume clicks first.
+        if let Some((kind, slot)) = self.kusari_menu.confirm {
+            match kind {
+                KusariConfirmKind::OverwriteSave | KusariConfirmKind::Load => {
+                    let row = (slot - 1) % crate::kusari_menu::KUSARI_SLOTS_PER_PAGE;
+                    let (yes, no) = crate::kusari_menu::kusari_confirm_rects(row);
+                    if crate::kusari_menu::hit_test_pub(yes, px, py) {
+                        self.kusari_menu.confirm = None;
+                        match kind {
+                            KusariConfirmKind::OverwriteSave => {
+                                let _ = self.write_save_slot(slot);
+                            }
+                            KusariConfirmKind::Load => {
+                                let _ = self.load_save_slot(slot);
+                                self.kusari_menu.close();
+                            }
+                            KusariConfirmKind::OptionInit => {}
+                        }
+                        return true;
+                    }
+                    if crate::kusari_menu::hit_test_pub(no, px, py) {
+                        self.kusari_menu.confirm = None;
+                        return true;
+                    }
+                    return true;
+                }
+                KusariConfirmKind::OptionInit => {
+                    use crate::kusari_menu::{OPTION_INIT_NO_RECT, OPTION_INIT_YES_RECT};
+                    if crate::kusari_menu::hit_test_pub(OPTION_INIT_YES_RECT, px, py) {
+                        self.kusari_menu.config.reset_defaults();
+                        self.kusari_menu.confirm = None;
+                        return true;
+                    }
+                    if crate::kusari_menu::hit_test_pub(OPTION_INIT_NO_RECT, px, py) {
+                        self.kusari_menu.confirm = None;
+                        return true;
+                    }
+                    return true;
+                }
+            }
+        }
+
+        match self.kusari_menu.screen {
+            Some(KusariScreen::SaveGrid) | Some(KusariScreen::LoadGrid) => {
+                let saving = self.kusari_menu.screen == Some(KusariScreen::SaveGrid);
+                if crate::kusari_menu::hit_test_pub(crate::kusari_menu::KUSARI_RETURN_RECT, px, py) {
+                    self.kusari_menu.close();
+                    return true;
+                }
+                if crate::kusari_menu::hit_test_pub(crate::kusari_menu::KUSARI_PREV_RECT, px, py) {
+                    self.kusari_menu.offset = if self.kusari_menu.offset == 0 {
+                        45
+                    } else {
+                        self.kusari_menu.offset - 5
+                    };
+                    return true;
+                }
+                if crate::kusari_menu::hit_test_pub(crate::kusari_menu::KUSARI_NEXT_RECT, px, py) {
+                    self.kusari_menu.offset += 5;
+                    if self.kusari_menu.offset > 45 {
+                        self.kusari_menu.offset = 0;
+                    }
+                    return true;
+                }
+                if let Some(page) = crate::kusari_menu::KusariMenuState::hit_test_page_shortcut(px, py) {
+                    self.kusari_menu.offset = page * crate::kusari_menu::KUSARI_SLOTS_PER_PAGE;
+                    return true;
+                }
+                if let Some(row) = self.kusari_menu.hit_test_rows(px, py) {
+                    let slot = self.kusari_menu.offset + row + 1;
+                    if slot > crate::savestate::SAVE_SLOT_COUNT {
+                        return true;
+                    }
+                    if saving {
+                        if self.save_slot_info(slot).is_some() {
+                            self.kusari_menu.confirm = Some((KusariConfirmKind::OverwriteSave, slot));
+                        } else {
+                            let _ = self.write_save_slot(slot);
+                        }
+                    } else if self.save_slot_info(slot).is_some() {
+                        self.kusari_menu.confirm = Some((KusariConfirmKind::Load, slot));
+                    }
+                    return true;
+                }
+            }
+            Some(KusariScreen::Option) => {
+                use crate::kusari_menu::{
+                    KUSARI_RETURN_RECT, OPTION_CHECK_POSITIONS, OPTION_CHECK_SIZE, OPTION_INIT_RECT,
+                    OPTION_METER_HEIGHT, OPTION_METER_WIDTH, OPTION_METERS, OPTION_SCREEN_RECTS,
+                    OPTION_VOICESET_H, OPTION_VOICESET_STRIDE, OPTION_VOICESET_W, OPTION_VOICESET_X0,
+                    OPTION_VOICESET_Y,
+                };
+                // Meters: click position maps to value — GPL computes
+                // j = ((x-326)/13+1)/2 clamped 10, i.e. 20 half-steps
+                // across the 260px track quantized to 0..10.
+                for (index, (_name, mx, my)) in OPTION_METERS.iter().enumerate() {
+                    if px >= *mx
+                        && px < mx + OPTION_METER_WIDTH
+                        && py >= *my
+                        && py < my + OPTION_METER_HEIGHT
+                    {
+                        let mut value = ((px - mx) / 13 + 1) / 2;
+                        if value > 10 {
+                            value = 10;
+                        }
+                        let value = value as u32;
+                        let config = &mut self.kusari_menu.config;
+                        match index {
+                            0 => config.msg_speed = value,
+                            1 => config.auto_speed = value,
+                            2 => config.bgm_volume = value,
+                            3 => config.voice_volume = value,
+                            _ => config.se_volume = value,
+                        }
+                        return true;
+                    }
+                }
+                // Screen radio — state-only in a hosted runtime.
+                for (index, rect) in OPTION_SCREEN_RECTS.iter().enumerate() {
+                    if crate::kusari_menu::hit_test_pub(*rect, px, py) {
+                        self.kusari_menu.config.full_screen = index == 1;
+                        return true;
+                    }
+                }
+                // Voice-set radio row.
+                for j in 0..4u32 {
+                    let rect = [
+                        OPTION_VOICESET_X0 + j as i32 * OPTION_VOICESET_STRIDE,
+                        OPTION_VOICESET_Y,
+                        OPTION_VOICESET_W,
+                        OPTION_VOICESET_H,
+                    ];
+                    if crate::kusari_menu::hit_test_pub(rect, px, py) {
+                        self.kusari_menu.config.apply_voice_select(j);
+                        return true;
+                    }
+                }
+                // Checkboxes.
+                for (index, (cx, cy)) in OPTION_CHECK_POSITIONS.iter().enumerate() {
+                    let rect = [*cx, *cy, OPTION_CHECK_SIZE, OPTION_CHECK_SIZE];
+                    if crate::kusari_menu::hit_test_pub(rect, px, py) {
+                        self.kusari_menu.config.toggle_check(index);
+                        return true;
+                    }
+                }
+                // INIT raises the init confirm; RETURN closes.
+                if crate::kusari_menu::hit_test_pub(OPTION_INIT_RECT, px, py) {
+                    self.kusari_menu.confirm = Some((KusariConfirmKind::OptionInit, 0));
+                    return true;
+                }
+                if crate::kusari_menu::hit_test_pub(KUSARI_RETURN_RECT, px, py) {
+                    self.kusari_menu.close();
+                    return true;
+                }
+            }
+            None => {}
+        }
+        true
+    }
+
     /// Grid-cell content for the compositor: the slot info surface
     /// probed per visible slot. Hosts never call this directly — the
     /// composite path builds it — but tests exercise it.
@@ -2218,6 +2635,70 @@ impl LeafSession {
             });
         }
         cells
+    }
+
+    /// Kusari data-window row content for the compositor: five rows at
+    /// the current page offset, probing the save directory per slot.
+    /// The timestamp renders in the GPL digit-sheet shape
+    /// "yyyy mmdd hh:mm" — spaces advance through the sheet's blank
+    /// cells. The newest slot across the whole 50-slot table carries
+    /// the SAVENEW marker exactly like GPL's useTable scan.
+    pub fn kusari_menu_cells(&self) -> Vec<crate::kusari_menu::KusariSlotContent> {
+        let mut cells = Vec::new();
+        // Newest-slot scan across all 50 slots (GPL new_time).
+        let mut newest_slot = 0u32;
+        let mut newest_time = 0u64;
+        for slot in 1..=crate::savestate::SAVE_SLOT_COUNT {
+            if let Some((unix, _)) = self.save_slot_info(slot) {
+                if unix >= newest_time {
+                    newest_time = unix;
+                    newest_slot = slot;
+                }
+            }
+        }
+        for row in 0..crate::kusari_menu::KUSARI_SLOTS_PER_PAGE {
+            let slot = self.kusari_menu.offset + row + 1;
+            if slot > crate::savestate::SAVE_SLOT_COUNT {
+                break;
+            }
+            // The full slot read: preview/timestamp through the light
+            // probe plus the thumbnail/chapter payloads the Kusari rows
+            // composite. A corrupt-or-older save degrades each surface
+            // independently exactly like retail's short-read tolerance.
+            let full = self.save_slot_full(slot);
+            let date_text = full.as_ref().map(|(unix, _, _, _)| {
+                // GPL timework "%4d %02d%02d %02d:%02d" — year, space,
+                // mmdd, space, hh:mm.
+                format_save_date_kusari(*unix)
+            });
+            cells.push(crate::kusari_menu::KusariSlotContent {
+                slot,
+                occupied: full.is_some(),
+                preview: full.as_ref().map(|(_, preview, _, _)| preview.clone()),
+                chapter: full.as_ref().and_then(|(_, _, chapter, _)| {
+                    if chapter.is_empty() {
+                        None
+                    } else {
+                        Some(chapter.clone())
+                    }
+                }),
+                thumbnail_rgb: full.as_ref().and_then(|(_, _, _, thumb)| thumb.clone()),
+                date_text,
+                newest: slot == newest_slot && newest_slot != 0,
+            });
+        }
+        cells
+    }
+
+    /// The full slot-metadata surface for the Kusari data window:
+    /// timestamp, preview, chapter title, thumbnail RGB. None for absent
+    /// or unparseable slots — same tolerance as save_slot_info.
+    pub fn save_slot_full(&self, slot: u32) -> Option<(u64, String, String, Option<Vec<u8>>)> {
+        let dir = self.save_directory.as_ref()?;
+        let path = dir.join(format!("save_{slot:02}.sav"));
+        let bytes = std::fs::read(path).ok()?;
+        let data: crate::savestate::SaveSlotData = serde_json::from_slice(&bytes).ok()?;
+        Some((data.saved_unix_time, data.message_preview, data.chapter_title, data.thumbnail_rgb))
     }
 
     /// GPL G_SKIP visual finalization: when a skip interrupt ends an effect
@@ -3121,11 +3602,16 @@ impl LeafSession {
                 noise.apply(&mut frame, self.noise_pattern.as_deref(), self.virtual_ms);
             }
         }
-        let message_report = if transition_active || self.text_hidden {
+        let kusari_modal_open = self.bottom_window_generation() && self.kusari_menu.is_open();
+        let message_report = if transition_active || self.text_hidden || kusari_modal_open {
             // GPL g_disp sets sysInf.bShowMsgwin = off for the whole blocking
             // poll: the message window (plate, text, keywait chrome) vanishes
             // while a background transition runs. The TEXT OFF menu latch
             // applies the same suppression until the next advance click.
+            // The LAC-generation modal exec modes suppress it too: retail's
+            // exec-mode switch never blits the msgWnd while the save/load/
+            // option screens own the frame (GPL saveWnd/OptionMode replace
+            // the display wholesale from backColorBuf upward).
             WindowDrawReport {
                 plate_utf8_sha256: String::new(),
                 plate_lines: Vec::new(),
@@ -3151,12 +3637,14 @@ impl LeafSession {
                     !self.window.speaker_name.is_empty(),
                 );
             }
-            let report = draw_window_text(
+            let report = crate::text::draw_window_text_fnt_full(
                 &mut frame,
                 &self.window,
                 &self.font_data,
                 self.retail_font.as_deref(),
                 self.ruby_font.as_deref(),
+                self.kusari_main_font.as_deref(),
+                self.kusari_system_font.as_deref(),
                 self.overlay_mode,
             )?;
             if let Some(chrome) = &self.kusari_chrome {
@@ -3172,11 +3660,12 @@ impl LeafSession {
                     }
                     _ => crate::system_ui::KUSARI_NAMEPLATE_ORIGIN,
                 };
-                crate::text::draw_bottom_window_name_plate(
+                crate::text::draw_bottom_window_name_plate_fnt(
                     &mut frame,
                     &self.window,
                     &self.font_data,
                     plate_origin,
+                    self.kusari_main_font.as_deref(),
                 )?;
                 if report.stopped {
                     crate::system_ui::draw_kusari_wait_cursor(&mut frame, chrome);
@@ -3222,7 +3711,20 @@ impl LeafSession {
         // exactly the backlog's layering discipline. The two modals are
         // mutually exclusive at the input level, so ordering between them
         // never matters in practice; the menu draws last regardless.
-        if self.system_menu.is_open() {
+        if self.bottom_window_generation() {
+            if self.kusari_menu.is_open() {
+                let cells = self.kusari_menu_cells();
+                crate::kusari_menu::draw_kusari_menu(
+                    &mut frame,
+                    &self.kusari_menu,
+                    &self.kusari_menu_images,
+                    &cells,
+                    &self.font_data,
+                    self.kusari_main_font.as_deref(),
+                    self.overlay_mode,
+                )?;
+            }
+        } else if self.system_menu.is_open() {
             let cells = self.system_menu_cells();
             crate::system_menu::draw_system_menu(
                 &mut frame,

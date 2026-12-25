@@ -3,10 +3,12 @@ use leaflegacy_core::{EthornellError, Result};
 use serde::Serialize;
 
 mod font;
+pub(crate) mod fnt;
 
 use crate::frame::{FrameBuffer, sha256_hex};
 
 pub use font::RetailFont;
+pub use fnt::FntFont;
 
 pub const TEXT_LEFT: f32 = 20.0;
 pub const TEXT_LINE_TOP: f32 = 50.0;
@@ -421,6 +423,97 @@ pub(crate) fn draw_retail_glyph_colored(
     covered
 }
 
+/// Shape one character through an FNT font with the same overlay-mode
+/// contract as [`shape_retail`]: overlay ASCII stays on the fallback TTF.
+pub(crate) fn shape_fnt<'a>(
+    fnt_font: Option<&'a FntFont>,
+    character: char,
+    overlay_mode: bool,
+) -> Option<fnt::FntGlyph<'a>> {
+    if overlay_mode && character.is_ascii() {
+        return None;
+    }
+    fnt_font?.shape(character)
+}
+
+/// Draw one FNT glyph. GPL OutputOutlineFont semantics: fill values draw
+/// the ink color at scaled intensity (retail multiplies the text color,
+/// which for white ink is coverage blending), outline values draw black
+/// at partial alpha — the single plane carries both layers, unlike the
+/// fd0/fk0 fill/outline split. `system` selects the system-font fill
+/// curve (brighter floor, no separate outline treatment) per the GPL
+/// `size==systemFontSize` branch. Draws at (pen_x, line_top) cell
+/// coordinates exactly like the retail blit — no padding expansion, the
+/// outline spread is baked into the cells.
+pub(crate) fn draw_fnt_glyph_colored(
+    frame: &mut FrameBuffer,
+    glyph: fnt::FntGlyph<'_>,
+    pen_x: f32,
+    line_top: f32,
+    fill_color: [u8; 3],
+    system: bool,
+) -> u32 {
+    let left = pen_x.round() as i32;
+    let top = line_top.round() as i32;
+    let mut covered = 0u32;
+    // Outline pass first (values 65..128, black) then fill pass — within
+    // one plane the GPL loop writes fill over outline wherever both
+    // overlap, so the two passes reproduce the retail composite exactly.
+    for pass in 0..2 {
+        for y in 0..glyph.height {
+            for x in 0..glyph.width {
+                let value = glyph.value(x, y);
+                if value == 0 {
+                    continue;
+                }
+                let (is_outline, alpha) = if system {
+                    fnt::system_font_pixel(value)
+                } else {
+                    fnt::main_font_pixel(value)
+                };
+                if alpha == 0 {
+                    continue;
+                }
+                if (pass == 0) != is_outline && !system {
+                    continue;
+                }
+                let color = if is_outline && !system {
+                    [0u8, 0u8, 0u8]
+                } else {
+                    // Fill intensity scales the ink color — for white
+                    // ink this is a plain coverage; for scoped colors it
+                    // matches retail's channel multiply.
+                    [
+                        (u32::from(fill_color[0]) * u32::from(alpha) / 255) as u8,
+                        (u32::from(fill_color[1]) * u32::from(alpha) / 255) as u8,
+                        (u32::from(fill_color[2]) * u32::from(alpha) / 255) as u8,
+                    ]
+                };
+                let px = left + x as i32;
+                let py = top + y as i32;
+                if px < 0 || py < 0 || px >= frame.width as i32 || py >= frame.height as i32 {
+                    continue;
+                }
+                let index = (py as usize * frame.width as usize + px as usize) * 4;
+                let paint_alpha = if is_outline && !system { alpha } else { 255 };
+                for channel in 0..3 {
+                    let destination = u32::from(frame.rgba[index + channel]);
+                    let blended = (u32::from(color[channel]) * u32::from(paint_alpha)
+                        + destination * (255 - u32::from(paint_alpha)))
+                        / 255;
+                    frame.rgba[index + channel] = blended as u8;
+                }
+                frame.rgba[index + 3] = 255;
+                covered += 1;
+            }
+        }
+        if system {
+            break;
+        }
+    }
+    covered
+}
+
 pub(crate) fn draw_fallback_glyph<F: Font>(
     font: F,
     scaled: &PxScaleFont<F>,
@@ -593,6 +686,44 @@ pub fn draw_window_text(
     ruby_font: Option<&RetailFont>,
     overlay_mode: bool,
 ) -> Result<WindowDrawReport> {
+    draw_window_text_fnt(frame, window, font_data, retail_font, ruby_font, None, overlay_mode)
+}
+
+/// The FNT-aware variant consumed by bottom-window-generation sessions:
+/// `main_fnt` is the decoded MAINFONT.FNT fixed-grid font — glyphs shape
+/// through it preferentially over both the fd0/fk0 surface (absent in
+/// this generation) and the fallback TTF, restoring retail-exact glyph
+/// shapes for the Kusari/Aruruu plate.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_window_text_fnt(
+    frame: &mut FrameBuffer,
+    window: &crate::message_window::MessageWindow,
+    font_data: &[u8],
+    retail_font: Option<&RetailFont>,
+    ruby_font: Option<&RetailFont>,
+    main_fnt: Option<&FntFont>,
+    overlay_mode: bool,
+) -> Result<WindowDrawReport> {
+    draw_window_text_fnt_full(
+        frame, window, font_data, retail_font, ruby_font, main_fnt, None, overlay_mode,
+    )
+}
+
+/// The full bottom-window font surface: `system_fnt` is the decoded
+/// SYSTEMFONT.FNT — GPL ruby annotations print in the system font
+/// (msgWnd.cpp `OutputOutlineFont(..., systemFontSize)`), so ruby glyphs
+/// shape through it preferentially in this generation.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_window_text_fnt_full(
+    frame: &mut FrameBuffer,
+    window: &crate::message_window::MessageWindow,
+    font_data: &[u8],
+    retail_font: Option<&RetailFont>,
+    ruby_font: Option<&RetailFont>,
+    main_fnt: Option<&FntFont>,
+    system_fnt: Option<&FntFont>,
+    overlay_mode: bool,
+) -> Result<WindowDrawReport> {
     let font_impl = FontRef::try_from_slice(font_data).map_err(|error| {
         EthornellError::Parse(format!(
             "message font is not a supported TTF/OTF font: {error}"
@@ -615,7 +746,14 @@ pub fn draw_window_text(
             .get(placed.color as usize)
             .copied()
             .unwrap_or([255, 255, 255]);
-        if let Some(retail_glyph) = shape_retail(retail_font, placed.ch, overlay_mode) {
+        if let Some(fnt_glyph) = shape_fnt(main_fnt, placed.ch, overlay_mode) {
+            let covered = draw_fnt_glyph_colored(frame, fnt_glyph, pen_x, line_top, fill_color, false);
+            coverage_pixels += covered;
+            if covered != 0 {
+                glyphs_drawn += 1;
+                retail_glyphs_drawn += 1;
+            }
+        } else if let Some(retail_glyph) = shape_retail(retail_font, placed.ch, overlay_mode) {
             let covered =
                 draw_retail_glyph_colored(frame, retail_glyph, pen_x, line_top, fill_color);
             coverage_pixels += covered;
@@ -679,7 +817,16 @@ pub fn draw_window_text(
             .unwrap_or([255, 255, 255]);
         let mut pen_x = start_x;
         for character in note.ruby.chars() {
-            if let Some(retail_glyph) = shape_retail(ruby_font, character, overlay_mode) {
+            if let Some(fnt_glyph) = shape_fnt(system_fnt, character, overlay_mode) {
+                // GPL system-font ruby: the system curve (brighter floor,
+                // no separate outline) at the 12px cell metrics. The pen
+                // advance below follows the GPL byte-count approximation,
+                // not the glyph advance — measure/paint lockstep comes
+                // from the approximation itself being positional law.
+                coverage_pixels +=
+                    draw_fnt_glyph_colored(frame, fnt_glyph, pen_x, ruby_top, ruby_color, true);
+                ruby_glyphs_drawn += 1;
+            } else if let Some(retail_glyph) = shape_retail(ruby_font, character, overlay_mode) {
                 coverage_pixels +=
                     draw_retail_glyph_colored(frame, retail_glyph, pen_x, ruby_top, ruby_color);
                 ruby_glyphs_drawn += 1;
@@ -742,6 +889,21 @@ pub fn draw_bottom_window_name_plate(
     font_data: &[u8],
     plate_origin: (i32, i32),
 ) -> Result<u32> {
+    draw_bottom_window_name_plate_fnt(frame, window, font_data, plate_origin, None)
+}
+
+/// FNT-aware variant: the decoded MAINFONT.FNT shapes the speaker name
+/// through the retail bitmap glyphs — forced white fill with the format's
+/// baked outline, exactly GPL OutputOutlineFont's useKage discipline at
+/// main font size. Characters outside the CP932 grid fall back to the
+/// shared TTF path with the black-pass approximation.
+pub fn draw_bottom_window_name_plate_fnt(
+    frame: &mut FrameBuffer,
+    window: &crate::message_window::MessageWindow,
+    font_data: &[u8],
+    plate_origin: (i32, i32),
+    main_fnt: Option<&FntFont>,
+) -> Result<u32> {
     if window.speaker_name.is_empty() {
         return Ok(0);
     }
@@ -771,6 +933,14 @@ pub fn draw_bottom_window_name_plate(
     let line_top = plate_origin.1 as f32;
     let mut drawn = 0u32;
     for character in window.speaker_name.chars() {
+        if let Some(fnt_glyph) = shape_fnt(main_fnt, character, false) {
+            // The FNT format carries the outline baked into the cell —
+            // forced white ink exactly like the GPL name-plate call
+            // (which passes no scoped color).
+            drawn += draw_fnt_glyph_colored(frame, fnt_glyph, pen_x, line_top, [255, 255, 255], false);
+            pen_x += fnt_glyph.advance;
+            continue;
+        }
         // GPL OutputOutlineFont with useKage: a black outline pass offset
         // one pixel down-right under the white fill — the fallback renderer
         // approximates it with the same black pass at +1/+1, matching how
@@ -837,6 +1007,10 @@ pub fn hybrid_width_oracle<'a>(
 pub struct WidthOracle {
     font: ab_glyph::FontArc,
     retail_font: Option<std::sync::Arc<RetailFont>>,
+    /// LAC-generation fixed-grid main font — when present its cell
+    /// advances are the width authority exactly like the retail fd0/fk0
+    /// surface (wide glyphs advance the cell size, half-width half).
+    main_fnt: Option<std::sync::Arc<FntFont>>,
     overlay_mode: bool,
 }
 
@@ -854,11 +1028,27 @@ impl WidthOracle {
         Ok(Self {
             font,
             retail_font,
+            main_fnt: None,
             overlay_mode,
         })
     }
 
+    /// Attach the LAC-generation FNT font — bottom-window sessions call
+    /// this once the GPARTS members decode.
+    pub fn with_fnt(mut self, main_fnt: Option<std::sync::Arc<FntFont>>) -> Self {
+        self.main_fnt = main_fnt;
+        self
+    }
+
     pub fn width(&self, character: char, font_size: u32) -> f32 {
+        // The FNT cell advance is exact at the font's own pixel size;
+        // scaling to other sizes is linear, the same normalization the
+        // fd0/fk0 path applies through the 28px divisor below.
+        if let Some(glyph) = shape_fnt(self.main_fnt.as_deref(), character, self.overlay_mode) {
+            if let Some(fnt) = &self.main_fnt {
+                return glyph.advance * font_size as f32 / fnt.size() as f32;
+            }
+        }
         let scaled = (&self.font).as_scaled(PxScale::from(TEXT_SCALE));
         let base = hybrid_advance(
             &scaled,
