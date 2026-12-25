@@ -7,6 +7,7 @@ pub mod eve;
 pub mod evs;
 pub mod grp;
 pub mod kcap;
+pub mod knj;
 pub mod lac;
 pub mod leafpack;
 pub mod lgf;
@@ -45,6 +46,7 @@ pub use lac::{
     LacArchive, LacEntry, decompress_lac_lzss, extract_lac_member, parse_lac_archive,
     parse_lac_index,
 };
+pub use knj::{KNJ_GLYPH_BYTES, KNJ_GLYPH_HEIGHT, KNJ_GLYPH_WIDTH, KnjFont, parse_knj};
 pub use leafpack::{
     LeafpackArchive, LeafpackEntry, ScnBlock, TOHEART_LEAFPACK_KEY, extract_leafpack_member,
     extract_leafpack_member_with_key, indexed_entry_offset, parse_leafpack,
